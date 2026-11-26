@@ -6,7 +6,8 @@ param(
     [string[]]$ManufacturingPaths = @(),
     [ValidateRange(1,30)][int]$MaximumSignatureAgeDays = 2,
     [ValidateRange(8,14)][int]$MinimumPasswordLength = 14,
-    [switch]$ListChecks
+    [switch]$ListChecks,
+    [switch]$PassThru
 )
 
 Set-StrictMode -Version Latest
@@ -252,6 +253,7 @@ if ($sourceFindings.Count) {
 $results | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $runDirectory 'Summary.json') -Encoding UTF8
 Get-ChildItem -LiteralPath $runDirectory -File | Get-FileHash -Algorithm SHA256 | Select-Object Path,Hash |
     Export-Csv -LiteralPath (Join-Path $runDirectory 'SHA256.csv') -NoTypeInformation -Encoding UTF8
-$results | Format-Table Check,Status,Evidence -AutoSize
+if (-not $PassThru) { $results | Format-Table Check,Status,Evidence -AutoSize }
 Write-Host "Evidence saved to: $runDirectory"
 Write-Host 'Pass applies only to the stated local check. Review and Unknown are not successful verification. See FindingCoverage.csv for manual follow-up.'
+if ($PassThru) { $runDirectory }

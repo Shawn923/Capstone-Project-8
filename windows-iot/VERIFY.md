@@ -1,5 +1,7 @@
 # Verify the Windows IoT findings
 
+For recurring collection and comparison reports, see [Scheduled verification](SCHEDULE.md).
+
 Run `Verify-WindowsIoT.ps1` from elevated, 64-bit Windows PowerShell 5.1 on the target device:
 
 ```powershell
