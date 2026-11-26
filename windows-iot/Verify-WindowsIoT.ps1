@@ -1,0 +1,257 @@
+#requires -Version 5.1
+[CmdletBinding()]
+param(
+    [string]$OutputRoot = (Join-Path $PSScriptRoot 'Verification'),
+    [string]$FindingsPath = (Join-Path $PSScriptRoot 'Findings.csv'),
+    [string[]]$ManufacturingPaths = @(),
+    [ValidateRange(1,30)][int]$MaximumSignatureAgeDays = 2,
+    [ValidateRange(8,14)][int]$MinimumPasswordLength = 14,
+    [switch]$ListChecks
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$checks = New-Object 'System.Collections.Generic.List[object]'
+$results = New-Object 'System.Collections.Generic.List[object]'
+
+function Add-Check {
+    param([string]$Name, [string[]]$Findings, [scriptblock]$Command, [scriptblock]$Evaluate, [string]$Limit)
+    $checks.Add([pscustomobject]@{ Name=$Name; Findings=$Findings; Command=$Command; Evaluate=$Evaluate; Limit=$Limit })
+}
+
+function Read-RegistryValue {
+    param([string]$Path, [string]$Name)
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    (Get-Item -LiteralPath $Path).GetValue($Name, $null)
+}
+
+function Invoke-NativeRead {
+    param([string]$File, [string[]]$Arguments)
+    $nativeOutput = & $File @Arguments 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "$File exited $LASTEXITCODE : $nativeOutput" }
+    $nativeOutput
+}
+
+Add-Check 'OperatingSystem' @('OS identification','Windows 10 servicing status') {
+    Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,LastBootUpTime
+    Get-CimInstance Win32_ComputerSystem | Select-Object Name,PartOfDomain,Domain
+    Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' | Select-Object EditionID,DisplayVersion,CurrentBuild,UBR
+} { 'Review' } 'Verify lifecycle for the exact licensed IoT/LTSC release; standard Windows 10 dates are insufficient.'
+
+Add-Check 'DefenderProtection' @('Microsoft Defender real-time protection') {
+    Get-MpComputerStatus | Select-Object AntivirusEnabled,RealTimeProtectionEnabled,AMRunningMode
+} { param($data) if ($data.AntivirusEnabled -and $data.RealTimeProtectionEnabled) { 'Pass' } else { 'Finding' } } 'Other antivirus products require separate verification.'
+Add-Check 'DefenderSignatures' @('Defender signature age') {
+    Get-MpComputerStatus | Select-Object AntivirusSignatureVersion,AntivirusSignatureLastUpdated
+} { param($data) if (-not $data.AntivirusSignatureLastUpdated) { 'Unknown' } elseif ($data.AntivirusSignatureLastUpdated -ge (Get-Date).AddDays(-$MaximumSignatureAgeDays)) { 'Pass' } else { 'Finding' } } 'Reads installed signatures only; does not download updates.'
+Add-Check 'FirewallProfiles' @('Domain profile','Private profile','Public profile') {
+    Get-NetFirewallProfile -PolicyStore ActiveStore | Select-Object Name,Enabled,DefaultInboundAction,DefaultOutboundAction
+} { param($data) if (@($data).Count -ne 3) { 'Unknown' } elseif (@($data | Where-Object { $_.Enabled -ne 'True' -or $_.DefaultInboundAction -ne 'Block' }).Count) { 'Finding' } else { 'Pass' } } 'Existing inbound allow exceptions remain effective; this does not prove network isolation.'
+Add-Check 'BitLocker' @('OS drive encryption') {
+    Get-BitLockerVolume -MountPoint $env:SystemDrive | Select-Object MountPoint,VolumeStatus,ProtectionStatus,EncryptionPercentage,EncryptionMethod
+} { param($data) if ($data.ProtectionStatus -eq 'On' -and $data.VolumeStatus -eq 'FullyEncrypted') { 'Pass' } else { 'Finding' } } 'Recovery keys and key protectors are deliberately excluded.'
+Add-Check 'TPM' @('TPM') { Get-Tpm | Select-Object TpmPresent,TpmReady,TpmEnabled,TpmActivated } {
+    param($data) if ($data.TpmPresent -and $data.TpmReady) { 'Pass' } else { 'Finding' }
+} 'No TPM changes or owner authorization collection.'
+Add-Check 'SecureBoot' @('Secure Boot') { Confirm-SecureBootUEFI } {
+    param($data) if ($data -eq $true) { 'Pass' } else { 'Finding' }
+} 'Unsupported firmware or access errors are Unknown, not proof Secure Boot is disabled.'
+
+Add-Check 'RegistryPolicies' @('User Account Control','WDigest plaintext credentials','Remote Desktop','RDP Network Level Authentication','Remote Assistance','Automatic logon / stored credentials','LLMNR multicast name resolution','AutoRun and removable media','USB mass-storage driver','PowerShell audit logging policies') {
+    $specifications = @(
+        @('UAC','HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System','EnableLUA',1),
+        @('UAC prompt','HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System','ConsentPromptBehaviorAdmin',5),
+        @('WDigest','HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest','UseLogonCredential',0),
+        @('RDP disabled','HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server','fDenyTSConnections',1),
+        @('RDP NLA','HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp','UserAuthentication',1),
+        @('Remote Assistance','HKLM:\SYSTEM\CurrentControlSet\Control\Remote Assistance','fAllowToGetHelp',0),
+        @('Solicited assistance policy','HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services','fAllowToGetHelp',0),
+        @('Unsolicited assistance policy','HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services','fAllowUnsolicited',0),
+        @('Automatic logon','HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon','AutoAdminLogon',0),
+        @('LLMNR','HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient','EnableMulticast',0),
+        @('AutoRun','HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer','NoDriveTypeAutoRun',255),
+        @('USB storage','HKLM:\SYSTEM\CurrentControlSet\Services\USBSTOR','Start',$null),
+        @('Script block logging','HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging','EnableScriptBlockLogging',1),
+        @('Module logging','HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ModuleLogging','EnableModuleLogging',1),
+        @('Transcription','HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\Transcription','EnableTranscripting',1)
+    )
+    foreach ($specification in $specifications) {
+        $actual = Read-RegistryValue $specification[1] $specification[2]
+        $status = if ($null -eq $actual -or $null -eq $specification[3]) { 'Review' } elseif ("$actual" -eq "$($specification[3])") { 'Pass' } else { 'Finding' }
+        [pscustomobject]@{ Policy=$specification[0]; Path=$specification[1]; Name=$specification[2]; Value=$actual; Expected=$specification[3]; Status=$status }
+    }
+    $winlogon = Get-Item 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+    [pscustomobject]@{ Policy='DefaultPassword present (value not read)'; Path=$winlogon.Name; Name='DefaultPassword'; Value=($winlogon.GetValueNames() -contains 'DefaultPassword'); Expected=$null; Status='Review' }
+} { 'Review' } 'See per-policy Status in the evidence. Unset policies require effective-policy review; registry values do not prove runtime enforcement. No stored passwords or LSA secrets are read.'
+
+Add-Check 'SmbServer' @('SMBv1 server protocol','SMB signing requirement') {
+    Get-SmbServerConfiguration | Select-Object EnableSMB1Protocol,EnableSMB2Protocol,RequireSecuritySignature
+} { param($data) if (-not $data.EnableSMB1Protocol -and $data.RequireSecuritySignature) { 'Pass' } else { 'Finding' } } 'Signing must be validated against required manufacturing peers.'
+Add-Check 'SmbClient' @('SMB client insecure guest logons','SMB client signing requirement') {
+    Get-SmbClientConfiguration | Select-Object EnableInsecureGuestLogons,RequireSecuritySignature
+} { param($data) if (-not $data.EnableInsecureGuestLogons -and $data.RequireSecuritySignature) { 'Pass' } else { 'Finding' } } 'Guest access and signing are checked together; inspect individual values.'
+Add-Check 'Shares' @('Custom SMB shares','SMB share permission inventory') {
+    foreach ($share in Get-SmbShare | Where-Object { -not $_.Special }) {
+        [pscustomobject]@{ Name=$share.Name; Path=$share.Path; Access=@(Get-SmbShareAccess -Name $share.Name) }
+    }
+} { 'Review' } 'Review share permissions together with NTFS ACLs and approved production data flows.'
+Add-Check 'GuestAccount' @('Built-in Guest account') {
+    Get-LocalUser | Where-Object { $_.SID.Value -match '-501$' } | Select-Object Name,Enabled,SID
+} { param($data) if ($null -eq $data) { 'Unknown' } elseif ($data.Enabled) { 'Finding' } else { 'Pass' } } 'Identifies the built-in account by SID, regardless of localized or renamed account name.'
+Add-Check 'LocalGroups' @('Local Administrators membership','Remote Desktop Users group') {
+    foreach ($groupSid in @('S-1-5-32-544','S-1-5-32-555')) {
+        $group = Get-LocalGroup -SID $groupSid
+        [pscustomobject]@{ Group=$group.Name; SID=$groupSid; Members=@(Get-LocalGroupMember -Group $group | Select-Object Name,SID,ObjectClass,PrincipalSource) }
+    }
+} { 'Review' } 'Membership alone does not establish authorization or effective logon rights.'
+Add-Check 'AccountPolicy' @('Local minimum password length','Local account lockout threshold') {
+    $policyFile = Join-Path $runDirectory 'local-security-policy.inf'
+    Invoke-NativeRead secedit.exe @('/export','/cfg',$policyFile,'/areas','SECURITYPOLICY','/quiet') | Out-Null
+    $policyText = Get-Content -LiteralPath $policyFile -Raw
+    foreach ($name in @('MinimumPasswordLength','PasswordComplexity','LockoutBadCount','ResetLockoutCount','LockoutDuration')) {
+        $match = [regex]::Match($policyText, "(?m)^$name\s*=\s*(\d+)")
+        [pscustomobject]@{ Setting=$name; Value=$(if ($match.Success) { [int]$match.Groups[1].Value } else { $null }) }
+    }
+} {
+    param($data)
+    $length = ($data | Where-Object Setting -eq 'MinimumPasswordLength').Value
+    $threshold = ($data | Where-Object Setting -eq 'LockoutBadCount').Value
+    if ($null -eq $length -or $null -eq $threshold) { 'Unknown' }
+    elseif ($length -lt $MinimumPasswordLength -or $threshold -eq 0 -or $threshold -gt 10) { 'Finding' }
+    else { 'Pass' }
+} 'Pass checks minimum length and threshold 1–10 only. Exported local policy does not establish domain policy, existing password strength, or effective protection for every account.'
+Add-Check 'Services' @('Windows Update service configuration','RemoteRegistry','WinRM','Print Spooler service','Remote management service inventory','Sysmon service presence','Backup configuration indicators') {
+    Get-CimInstance Win32_Service | Where-Object {
+        $_.Name -match '^(wuauserv|WinRM|RemoteRegistry|Spooler|TermService|Sysmon.*|VSS|wbengine)$' -or $_.DisplayName -match 'remote|backup|AnyDesk|TeamViewer|VNC'
+    } | Select-Object Name,DisplayName,State,StartMode
+} { 'Review' } 'Name matches are incomplete; portable remote tools and other EDR products require separate review.'
+Add-Check 'Hotfixes' @('Recorded hotfix recency','Missing CVEs and third-party patch compliance') {
+    Get-HotFix | Sort-Object InstalledOn -Descending | Select-Object HotFixID,Description,InstalledOn
+} { 'Review' } 'Not a missing-update scan or complete patch inventory. Correlate with vendor advisories and approved vulnerability tooling.'
+Add-Check 'UpdateConfiguration' @('Patch source and pending reboot') {
+    [pscustomobject]@{
+        WUServer=(Read-RegistryValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'WUServer')
+        UseWUServer=(Read-RegistryValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' 'UseWUServer')
+        WindowsUpdateReboot=(Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+        ServicingReboot=(Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
+    }
+} { 'Review' } 'No online update search, installation, or reboot is initiated. Absent reboot indicators do not prove compliance.'
+Add-Check 'ListeningPorts' @('SMB TCP/445','RDP TCP/3389','Local TCP listener inventory') {
+    Get-NetTCPConnection -State Listen | Select-Object LocalAddress,LocalPort,OwningProcess,@{Name='Process';Expression={ (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName }}
+} { 'Review' } 'Listeners do not prove external reachability. No probing is performed.'
+Add-Check 'NetworkInventory' @('Default routes / potential external path','Active wireless adapters','Established TCP connection inventory','Configured proxy settings') {
+    [pscustomobject]@{
+        Adapters=@(Get-NetAdapter | Select-Object Name,InterfaceDescription,Status,PhysicalMediaType)
+        Routes=@(Get-NetRoute | Select-Object DestinationPrefix,NextHop,InterfaceAlias,RouteMetric)
+        Connections=@(Get-NetTCPConnection -State Established | Select-Object LocalAddress,LocalPort,RemoteAddress,RemotePort,OwningProcess)
+        WinHttpProxy=@(Invoke-NativeRead netsh.exe @('winhttp','show','proxy'))
+    }
+} { 'Review' } 'Does not establish an air gap. Browser/user proxy settings depend on the operator identity and require separate review.'
+Add-Check 'InboundFirewallRules' @('Inbound remote-access firewall rule review') {
+    foreach ($rule in Get-NetFirewallRule -PolicyStore ActiveStore -Enabled True -Direction Inbound -Action Allow) {
+        [pscustomobject]@{
+            Name=$rule.Name; DisplayName=$rule.DisplayName; Profile=$rule.Profile; Source=$rule.PolicyStoreSource
+            Ports=@($rule | Get-NetFirewallPortFilter | Select-Object Protocol,LocalPort,RemotePort)
+            Addresses=@($rule | Get-NetFirewallAddressFilter | Select-Object LocalAddress,RemoteAddress)
+            Application=@($rule | Get-NetFirewallApplicationFilter | Select-Object Program)
+            Service=@($rule | Get-NetFirewallServiceFilter | Select-Object Service)
+        }
+    }
+} { 'Review' } 'Collects all enabled inbound allows without relying on localized display names. Review effective scopes and network controls.'
+Add-Check 'InstalledSoftware' @('Installed software versions for CVE review') {
+    foreach ($path in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')) {
+        Get-ItemProperty $path | Where-Object { $_.PSObject.Properties['DisplayName'] } | Select-Object DisplayName,DisplayVersion,Publisher,InstallDate
+    }
+} { 'Review' } 'Registry inventory is incomplete and does not establish CVE exposure. Win32_Product is not queried.'
+Add-Check 'AppLocker' @('AppLocker effective policy','Enforced application-control effectiveness') {
+    Get-AppLockerPolicy -Effective -Xml
+} { 'Review' } 'Review policy coverage, enforcement mode, exclusions and approved test evidence.'
+Add-Check 'CodeIntegrity' @('WDAC / App Control policy evidence') {
+    Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard |
+        Select-Object CodeIntegrityPolicyEnforcementStatus,UsermodeCodeIntegrityPolicyEnforcementStatus,SecurityServicesConfigured,SecurityServicesRunning
+    foreach ($path in @("$env:windir\System32\CodeIntegrity\CiPolicies\Active","$env:windir\System32\CodeIntegrity\SiPolicy.p7b")) {
+        if (Test-Path -LiteralPath $path) { Get-ChildItem -LiteralPath $path | Select-Object Name,Length,LastWriteTime }
+    }
+} { 'Review' } 'Policy artifacts alone do not prove that required application restrictions are effective.'
+Add-Check 'EventLogs' @('Security event log capacity','Event channel: Microsoft-Windows-PowerShell/Operational','Event channel: Microsoft-Windows-CodeIntegrity/Operational','Event channel: Microsoft-Windows-AppLocker/EXE and DLL') {
+    foreach ($channel in @('Security','Microsoft-Windows-PowerShell/Operational','Microsoft-Windows-CodeIntegrity/Operational','Microsoft-Windows-AppLocker/EXE and DLL')) {
+        Get-WinEvent -ListLog $channel | Select-Object LogName,IsEnabled,MaximumSizeInBytes,LogMode,RecordCount
+    }
+} { param($data) if (@($data | Where-Object { -not $_.IsEnabled -or ($_.LogName -eq 'Security' -and $_.MaximumSizeInBytes -lt 134217728) }).Count) { 'Finding' } else { 'Pass' } } 'Does not collect event contents or prove off-host collection, retention, or alerting.'
+Add-Check 'AuditPolicy' @('Advanced audit policy inventory') { Invoke-NativeRead auditpol.exe @('/get','/category:*','/r') } { 'Review' } 'Review localized subcategory output against the approved audit baseline.'
+Add-Check 'ShadowCopies' @('Volume shadow copies (not backups)','Successful restore verification') {
+    Get-CimInstance Win32_ShadowCopy | Select-Object ID,InstallDate,VolumeName
+} { 'Review' } 'Snapshots are not independent backups or evidence of a successful restore.'
+Add-Check 'ManufacturingACLs' @('Manufacturing folder NTFS access control','Job-file integrity and confidentiality') {
+    foreach ($path in $ManufacturingPaths) {
+        $item = Get-Item -LiteralPath $path
+        if (-not $item.PSIsContainer -or $item.PSProvider.Name -ne 'FileSystem') { throw "Expected a filesystem directory: $path" }
+        Get-Acl -LiteralPath $item.FullName | Select-Object Path,Owner,Sddl,AccessToString
+    }
+} { 'Review' } 'Only explicitly supplied directories are inspected, nonrecursively. Empty output means no paths supplied, not verified permissions.'
+Add-Check 'UnifiedWriteFilter' @() {
+    $feature = Get-WindowsOptionalFeature -Online -FeatureName Client-UnifiedWriteFilter
+    $feature | Select-Object FeatureName,State
+    if ($feature.State -eq 'Enabled') { Get-CimInstance -Namespace root\standardcimv2\embedded -ClassName UWF_Filter | Select-Object CurrentEnabled,NextEnabled }
+} { 'Review' } 'Read-only persistence check; no servicing or write-filter state changes.'
+
+if ($ListChecks) { $checks | Select-Object Name,Findings,Limit; return }
+if (-not [Environment]::Is64BitProcess) { throw 'Run 64-bit Windows PowerShell 5.1.' }
+$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run from an elevated Windows PowerShell session to collect protected configuration.' }
+$sourceFindings = if (Test-Path -LiteralPath $FindingsPath) { @(Import-Csv -LiteralPath $FindingsPath) } else { @() }
+$runDirectory = Join-Path $OutputRoot ((Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+New-Item -ItemType Directory -Path $runDirectory -Force | Out-Null
+$acl = New-Object Security.AccessControl.DirectorySecurity
+$acl.SetAccessRuleProtection($true, $false)
+foreach ($sid in @('S-1-5-18','S-1-5-32-544')) {
+    $identity = New-Object Security.Principal.SecurityIdentifier($sid)
+    $rule = New-Object Security.AccessControl.FileSystemAccessRule($identity,'FullControl','ContainerInherit,ObjectInherit','None','Allow')
+    $acl.AddAccessRule($rule)
+}
+Set-Acl -LiteralPath $runDirectory -AclObject $acl
+[pscustomobject]@{ Computer=$env:COMPUTERNAME; Started=(Get-Date); PowerShell=$PSVersionTable.PSVersion.ToString(); FindingsPath=$FindingsPath; SignatureAgeLimit=$MaximumSignatureAgeDays; MinimumPasswordLength=$MinimumPasswordLength } |
+    ConvertTo-Json | Set-Content -LiteralPath (Join-Path $runDirectory 'run.json') -Encoding UTF8
+
+foreach ($check in $checks) {
+    Write-Host "Collecting $($check.Name)..."
+    $evidenceFile = "$($check.Name).txt"
+    $evidencePath = Join-Path $runDirectory $evidenceFile
+    @("Check: $($check.Name)","Time: $(Get-Date -Format o)",'Command:', $check.Command.ToString(), 'Output:') |
+        Set-Content -LiteralPath $evidencePath -Encoding UTF8
+    $status = 'Unknown'
+    $errorMessage = ''
+    try {
+        $data = & $check.Command
+        $data | Export-Clixml -LiteralPath (Join-Path $runDirectory "$($check.Name).xml") -Depth 8
+        if ($null -eq $data) { '(No records returned.)' | Add-Content -LiteralPath $evidencePath }
+        else { $data | Format-List * | Out-String -Width 300 | Add-Content -LiteralPath $evidencePath }
+        $status = & $check.Evaluate $data
+        if ($status -notin @('Pass','Finding','Review','Unknown')) { throw "Invalid evaluator status: $status" }
+    } catch {
+        $status = 'Unknown'
+        $errorMessage = $_.Exception.Message
+        "Collection/evaluation error: $errorMessage" | Add-Content -LiteralPath $evidencePath
+    }
+    $results.Add([pscustomobject]@{ Check=$check.Name; Status=$status; Evidence=$evidenceFile; Error=$errorMessage; Limitation=$check.Limit })
+    $results | Export-Csv -LiteralPath (Join-Path $runDirectory 'Summary.csv') -NoTypeInformation -Encoding UTF8
+}
+
+if ($sourceFindings.Count) {
+    $coverage = foreach ($finding in $sourceFindings) {
+        $matches = @($checks | Where-Object { $_.Findings -contains $finding.Check })
+        [pscustomobject]@{
+            Finding=$finding.Check; OriginalSeverity=$finding.Severity
+            EvidenceChecks=(($matches | Select-Object -ExpandProperty Name) -join '; ')
+            Verification=$(if ($matches.Count) { 'See Summary.csv and individual evidence; grouped checks may require review.' } else { 'Manual verification required; not established by local commands.' })
+            Recommendation=$finding.Recommendation
+        }
+    }
+    $coverage | Export-Csv -LiteralPath (Join-Path $runDirectory 'FindingCoverage.csv') -NoTypeInformation -Encoding UTF8
+}
+$results | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $runDirectory 'Summary.json') -Encoding UTF8
+Get-ChildItem -LiteralPath $runDirectory -File | Get-FileHash -Algorithm SHA256 | Select-Object Path,Hash |
+    Export-Csv -LiteralPath (Join-Path $runDirectory 'SHA256.csv') -NoTypeInformation -Encoding UTF8
+$results | Format-Table Check,Status,Evidence -AutoSize
+Write-Host "Evidence saved to: $runDirectory"
+Write-Host 'Pass applies only to the stated local check. Review and Unknown are not successful verification. See FindingCoverage.csv for manual follow-up.'
