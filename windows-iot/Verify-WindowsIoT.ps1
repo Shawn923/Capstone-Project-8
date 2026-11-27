@@ -1,6 +1,11 @@
 #requires -Version 5.1
 [CmdletBinding()]
 param(
+    [ValidateSet('ActiveOT','Maintenance')][string]$Profile = 'ActiveOT',
+    [ValidateRange(1,30)][int]$CheckTimeoutSeconds = 8,
+    [ValidateRange(10,300)][int]$CollectionBudgetSeconds = 60,
+    [ValidateRange(100,5000)][int]$CheckDelayMilliseconds = 500,
+    [ValidateRange(256,102400)][int]$MinimumFreeSpaceMB = 2048,
     [string]$OutputRoot = (Join-Path $PSScriptRoot 'Verification'),
     [string]$FindingsPath = (Join-Path $PSScriptRoot 'Findings.csv'),
     [string[]]$ManufacturingPaths = @(),
@@ -196,25 +201,45 @@ Add-Check 'UnifiedWriteFilter' @() {
     if ($feature.State -eq 'Enabled') { Get-CimInstance -Namespace root\standardcimv2\embedded -ClassName UWF_Filter | Select-Object CurrentEnabled,NextEnabled }
 } { 'Review' } 'Read-only persistence check; no servicing or write-filter state changes.'
 
-if ($ListChecks) { $checks | Select-Object Name,Findings,Limit; return }
+$activeChecks = @('RegistryPolicies','DefenderProtection','DefenderSignatures','FirewallProfiles','SmbServer','SmbClient')
+if ($ListChecks) { $checks | Select-Object Name,Findings,Limit,@{Name='Selected';Expression={ $Profile -eq 'Maintenance' -or $_.Name -in $activeChecks }}; return }
 if (-not [Environment]::Is64BitProcess) { throw 'Run 64-bit Windows PowerShell 5.1.' }
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
-if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run from an elevated Windows PowerShell session to collect protected configuration.' }
+$elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if ($Profile -eq 'Maintenance' -and -not $elevated) { throw 'Maintenance collection requires elevated Windows PowerShell.' }
+$outputFullPath = [IO.Path]::GetFullPath($OutputRoot)
+if ($outputFullPath.StartsWith('\\')) { throw 'Use a local evidence directory, not a network share.' }
+$existingPath = $outputFullPath
+while (-not (Test-Path -LiteralPath $existingPath)) { $existingPath = Split-Path -Parent $existingPath }
+for ($ancestor = Get-Item -LiteralPath $existingPath; $null -ne $ancestor; $ancestor = $ancestor.Parent) {
+    if ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Evidence path must not contain directory links.' }
+}
+$drive = New-Object IO.DriveInfo([IO.Path]::GetPathRoot($outputFullPath))
+if ($drive.DriveType -ne 'Fixed' -or $drive.AvailableFreeSpace -lt ($MinimumFreeSpaceMB * 1MB)) { throw 'Evidence drive must be local/fixed with sufficient free space. Collection did not start.' }
 $sourceFindings = if (Test-Path -LiteralPath $FindingsPath) { @(Import-Csv -LiteralPath $FindingsPath) } else { @() }
 $runDirectory = Join-Path $OutputRoot ((Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Path $runDirectory -Force | Out-Null
 $acl = New-Object Security.AccessControl.DirectorySecurity
 $acl.SetAccessRuleProtection($true, $false)
-foreach ($sid in @('S-1-5-18','S-1-5-32-544')) {
+$allowedSids = @('S-1-5-18','S-1-5-32-544')
+if (-not $elevated) { $allowedSids += [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+foreach ($sid in $allowedSids) {
     $identity = New-Object Security.Principal.SecurityIdentifier($sid)
     $rule = New-Object Security.AccessControl.FileSystemAccessRule($identity,'FullControl','ContainerInherit,ObjectInherit','None','Allow')
     $acl.AddAccessRule($rule)
 }
 Set-Acl -LiteralPath $runDirectory -AclObject $acl
-[pscustomobject]@{ Computer=$env:COMPUTERNAME; Started=(Get-Date); PowerShell=$PSVersionTable.PSVersion.ToString(); FindingsPath=$FindingsPath; SignatureAgeLimit=$MaximumSignatureAgeDays; MinimumPasswordLength=$MinimumPasswordLength } |
+[pscustomobject]@{ Computer=$env:COMPUTERNAME; Started=(Get-Date); Profile=$Profile; Elevated=$elevated; CheckTimeoutSeconds=$CheckTimeoutSeconds; CollectionBudgetSeconds=$CollectionBudgetSeconds; PowerShell=$PSVersionTable.PSVersion.ToString(); FindingsPath=$FindingsPath; SignatureAgeLimit=$MaximumSignatureAgeDays; MinimumPasswordLength=$MinimumPasswordLength } |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $runDirectory 'run.json') -Encoding UTF8
 
+$collectionTimer = [Diagnostics.Stopwatch]::StartNew()
+$workerDirectory = Join-Path $runDirectory 'Workers'
+if ($Profile -eq 'ActiveOT') { New-Item -ItemType Directory -Path $workerDirectory | Out-Null }
 foreach ($check in $checks) {
+    if ($Profile -eq 'ActiveOT' -and $check.Name -notin $activeChecks) {
+        $results.Add([pscustomobject]@{ Check=$check.Name; Status='Deferred'; Evidence=''; Error=''; Limitation='Not collected in ActiveOT. Run the Maintenance profile during approved downtime.'; DurationSeconds=0; CpuSeconds=0; PeakWorkingSetBytes=0 })
+        continue
+    }
     Write-Host "Collecting $($check.Name)..."
     $evidenceFile = "$($check.Name).txt"
     $evidencePath = Join-Path $runDirectory $evidenceFile
@@ -222,21 +247,35 @@ foreach ($check in $checks) {
         Set-Content -LiteralPath $evidencePath -Encoding UTF8
     $status = 'Unknown'
     $errorMessage = ''
+    $checkTimer = [Diagnostics.Stopwatch]::StartNew()
+    $cpuSeconds = $null
+    $peakWorkingSet = $null
     try {
-        $data = & $check.Command
+        if ($Profile -eq 'ActiveOT') {
+            $remaining = [int][Math]::Floor($CollectionBudgetSeconds - $collectionTimer.Elapsed.TotalSeconds)
+            if ($remaining -lt 1) { throw 'Collection budget exhausted; this selected check was not run.' }
+            $workerResult = & (Join-Path $PSScriptRoot 'Invoke-BoundedIoTCheck.ps1') -Command $check.Command -Directory $workerDirectory -TimeoutSeconds ([Math]::Min($CheckTimeoutSeconds,$remaining))
+            $cpuSeconds = $workerResult.CpuSeconds
+            $peakWorkingSet = $workerResult.PeakWorkingSetBytes
+            if (-not $workerResult.Success) { throw $workerResult.Error }
+            $data = $workerResult.Data
+        } else { $data = & $check.Command }
         $data | Export-Clixml -LiteralPath (Join-Path $runDirectory "$($check.Name).xml") -Depth 8
         if ($null -eq $data) { '(No records returned.)' | Add-Content -LiteralPath $evidencePath }
         else { $data | Format-List * | Out-String -Width 300 | Add-Content -LiteralPath $evidencePath }
         $status = & $check.Evaluate $data
         if ($status -notin @('Pass','Finding','Review','Unknown')) { throw "Invalid evaluator status: $status" }
     } catch {
+        if ($_.Exception.Message -like 'WorkerStopFailed:*') { throw }
         $status = 'Unknown'
         $errorMessage = $_.Exception.Message
         "Collection/evaluation error: $errorMessage" | Add-Content -LiteralPath $evidencePath
     }
-    $results.Add([pscustomobject]@{ Check=$check.Name; Status=$status; Evidence=$evidenceFile; Error=$errorMessage; Limitation=$check.Limit })
+    $results.Add([pscustomobject]@{ Check=$check.Name; Status=$status; Evidence=$evidenceFile; Error=$errorMessage; Limitation=$check.Limit; DurationSeconds=$checkTimer.Elapsed.TotalSeconds; CpuSeconds=$cpuSeconds; PeakWorkingSetBytes=$peakWorkingSet })
     $results | Export-Csv -LiteralPath (Join-Path $runDirectory 'Summary.csv') -NoTypeInformation -Encoding UTF8
+    if ($Profile -eq 'ActiveOT' -and $collectionTimer.Elapsed.TotalSeconds -lt $CollectionBudgetSeconds) { Start-Sleep -Milliseconds $CheckDelayMilliseconds }
 }
+$results | Export-Csv -LiteralPath (Join-Path $runDirectory 'Summary.csv') -NoTypeInformation -Encoding UTF8
 
 if ($sourceFindings.Count) {
     $coverage = foreach ($finding in $sourceFindings) {
@@ -251,9 +290,11 @@ if ($sourceFindings.Count) {
     $coverage | Export-Csv -LiteralPath (Join-Path $runDirectory 'FindingCoverage.csv') -NoTypeInformation -Encoding UTF8
 }
 $results | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $runDirectory 'Summary.json') -Encoding UTF8
-Get-ChildItem -LiteralPath $runDirectory -File | Get-FileHash -Algorithm SHA256 | Select-Object Path,Hash |
+$evidenceFiles = @(Get-ChildItem -LiteralPath $runDirectory -File | Where-Object Name -ne 'SHA256.csv')
+$evidenceFiles | Get-FileHash -Algorithm SHA256 | Select-Object Path,Hash |
     Export-Csv -LiteralPath (Join-Path $runDirectory 'SHA256.csv') -NoTypeInformation -Encoding UTF8
 if (-not $PassThru) { $results | Format-Table Check,Status,Evidence -AutoSize }
 Write-Host "Evidence saved to: $runDirectory"
 Write-Host 'Pass applies only to the stated local check. Review and Unknown are not successful verification. See FindingCoverage.csv for manual follow-up.'
+Write-Host "Profile: $Profile. Deferred checks were not verified. Collection elapsed: $([Math]::Round($collectionTimer.Elapsed.TotalSeconds,2)) seconds."
 if ($PassThru) { $runDirectory }

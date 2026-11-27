@@ -4,6 +4,7 @@
 param(
     [ValidatePattern('^([01][0-9]|2[0-3]):[0-5][0-9]$')][string]$At = '02:00',
     [switch]$Hourly,
+    [ValidatePattern('^([01][0-9]|2[0-3]):[0-5][0-9]$')][string]$CleanupAt,
     [ValidateRange(1,3650)][int]$RetentionDays = 30,
     [string[]]$ManufacturingPaths = @()
 )
@@ -12,6 +13,7 @@ $ErrorActionPreference = 'Stop'
 $taskName = 'WindowsIoT-Verification'
 $installDirectory = Join-Path $env:ProgramData 'WindowsIoT-Verification'
 if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) { throw "Task $taskName already exists. Review/remove it before reinstalling." }
+if ($CleanupAt -and (Get-ScheduledTask -TaskName "$taskName-Cleanup" -ErrorAction SilentlyContinue)) { throw 'Cleanup task already exists.' }
 if (Test-Path -LiteralPath $installDirectory) { throw "Install directory already exists: $installDirectory. Preserve evidence and choose a clean deployment before reinstalling." }
 if (-not [Environment]::Is64BitProcess) { throw 'Use 64-bit Windows PowerShell.' }
 if (-not $PSCmdlet.ShouldProcess($env:COMPUTERNAME, "Install $taskName as SYSTEM; daily at $At (Hourly=$Hourly)")) { return }
@@ -24,13 +26,18 @@ foreach ($sid in @('S-1-5-18','S-1-5-32-544')) {
     $acl.AddAccessRule($rule)
 }
 Set-Acl -LiteralPath $installDirectory -AclObject $acl
-foreach ($name in @('Verify-WindowsIoT.ps1','Compare-IoTEvidence.ps1','Watch-WindowsIoT.ps1','Remove-StaleIoTEvidence.ps1','Findings.csv')) {
+foreach ($name in @('Verify-WindowsIoT.ps1','Invoke-BoundedIoTCheck.ps1','Invoke-IoTCheckWorker.ps1','Compare-IoTEvidence.ps1','Watch-WindowsIoT.ps1','Remove-StaleIoTEvidence.ps1','Approve-IoTBaseline.ps1','Get-IoTApprovedBaseline.ps1','Get-IoTAlertPlan.ps1','Send-IoTAlert.ps1','Findings.csv')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $installDirectory
 }
 $stateDirectory = Join-Path $installDirectory 'State'
 New-Item -ItemType Directory -Path $stateDirectory | Out-Null
 $configPath = Join-Path $installDirectory 'config.json'
-@{ StateDirectory=$stateDirectory; ManufacturingPaths=@($ManufacturingPaths); RetentionDays=$RetentionDays } | ConvertTo-Json |
+if (-not [Diagnostics.EventLog]::SourceExists('WindowsIoT-Verification')) {
+    New-EventLog -LogName Application -Source 'WindowsIoT-Verification'
+} elseif ([Diagnostics.EventLog]::LogNameFromSourceName('WindowsIoT-Verification','.') -ne 'Application') {
+    throw 'The WindowsIoT-Verification event source belongs to another log.'
+}
+@{ StateDirectory=$stateDirectory; ManufacturingPaths=@($ManufacturingPaths); RetentionDays=$RetentionDays; Profile='ActiveOT' } | ConvertTo-Json |
     Set-Content -LiteralPath $configPath -Encoding UTF8
 $arguments = '-NoProfile -NonInteractive -File "{0}" -ConfigPath "{1}"' -f (Join-Path $installDirectory 'Watch-WindowsIoT.ps1'),$configPath
 $action = New-ScheduledTaskAction -Execute "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument $arguments -WorkingDirectory $installDirectory
@@ -38,7 +45,13 @@ $trigger = if ($Hourly) {
     New-ScheduledTaskTrigger -Once -At (Get-Date).AddHours(1) -RepetitionInterval (New-TimeSpan -Hours 1)
 } else { New-ScheduledTaskTrigger -Daily -At ([datetime]::Today.Add([timespan]::Parse($At))) }
 $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 3) -Priority 9
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description 'Read-only Windows IoT verification and local change reports.' | Out-Null
+if ($CleanupAt) {
+    $cleanupAction = New-ScheduledTaskAction -Execute "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument ($arguments + ' -CleanupOnly') -WorkingDirectory $installDirectory
+    $cleanupTrigger = New-ScheduledTaskTrigger -Daily -At ([datetime]::Today.Add([timespan]::Parse($CleanupAt)))
+    $cleanupSettings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -Priority 9
+    Register-ScheduledTask -TaskName "$taskName-Cleanup" -Action $cleanupAction -Trigger $cleanupTrigger -Principal $principal -Settings $cleanupSettings -Description 'Evidence cleanup at the operator-selected maintenance time.' | Out-Null
+} else { Write-Warning 'Cleanup is deferred. Configure -CleanupAt for an approved maintenance time or run Watch-WindowsIoT.ps1 -CleanupOnly during maintenance.' }
 Write-Host "Installed $taskName. Reports: $stateDirectory\Latest.txt"
 Write-Host 'First completed collection establishes a comparison reference, not a trusted security baseline. No run started by installer.'

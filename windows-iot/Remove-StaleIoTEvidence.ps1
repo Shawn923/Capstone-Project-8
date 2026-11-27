@@ -52,22 +52,24 @@ if (Test-Path -LiteralPath $runsPath) {
         }
     }
 }
-$failureLog = Join-Path $state.FullName 'Failures.log'
-if (Test-Path -LiteralPath $failureLog) {
-    if ((Get-Item -LiteralPath $failureLog).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Failure log must not be a link.' }
-    $retained = New-Object 'System.Collections.Generic.List[string]'
-    $keepEntry = $true
-    $removed = $false
-    foreach ($line in Get-Content -LiteralPath $failureLog -Encoding UTF8) {
-        if ($line -match '^(\d{4}-\d{2}-\d{2}T\S+)\s') {
-            $timestamp = [datetimeoffset]::MinValue
-            $keepEntry = -not [datetimeoffset]::TryParse($Matches[1],[ref]$timestamp) -or $timestamp -ge $cutoff
+foreach ($logName in @('Failures.log','Alerts.log')) {
+    $logPath = Join-Path $state.FullName $logName
+    if (Test-Path -LiteralPath $logPath) {
+        if ((Get-Item -LiteralPath $logPath).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Log must not be a link.' }
+        $retained = New-Object 'System.Collections.Generic.List[string]'
+        $keepEntry = $true
+        $removed = $false
+        foreach ($line in Get-Content -LiteralPath $logPath -Encoding UTF8) {
+            if ($line -match '^(\d{4}-\d{2}-\d{2}T\S+)\s') {
+                $timestamp = [datetimeoffset]::MinValue
+                $keepEntry = -not [datetimeoffset]::TryParse($Matches[1],[ref]$timestamp) -or $timestamp -ge $cutoff
+            }
+            if ($keepEntry) { $retained.Add($line) } else { $removed = $true }
         }
-        if ($keepEntry) { $retained.Add($line) } else { $removed = $true }
-    }
-    if ($removed -and $PSCmdlet.ShouldProcess($failureLog,'Remove expired timestamped error entries')) {
-        $temporary = Join-Path $state.FullName ('failures-' + [guid]::NewGuid().ToString('N') + '.tmp')
-        [IO.File]::WriteAllLines($temporary,$retained.ToArray(),(New-Object Text.UTF8Encoding($true)))
-        Move-Item -LiteralPath $temporary -Destination $failureLog -Force
+        if ($removed -and $PSCmdlet.ShouldProcess($logPath,'Remove expired timestamped log entries')) {
+            $temporary = Join-Path $state.FullName ('retention-' + [guid]::NewGuid().ToString('N') + '.tmp')
+            [IO.File]::WriteAllLines($temporary,$retained.ToArray(),(New-Object Text.UTF8Encoding($true)))
+            Move-Item -LiteralPath $temporary -Destination $logPath -Force
+        }
     }
 }

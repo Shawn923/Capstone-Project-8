@@ -24,7 +24,7 @@ function ConvertTo-StableValue {
 }
 
 function Read-Snapshot {
-    param([string]$Directory)
+    param([string]$Directory,[string[]]$SkipEvidence = @())
     $summary = @(Import-Csv -LiteralPath (Join-Path $Directory 'Summary.csv'))
     if (-not $summary.Count) { throw "Empty summary: $Directory" }
     $snapshot = @{}
@@ -32,7 +32,7 @@ function Read-Snapshot {
         if ($row.Check -notmatch '^[A-Za-z0-9-]+$' -or $snapshot.ContainsKey($row.Check)) { throw 'Invalid or duplicate check name.' }
         $file = Join-Path $Directory ($row.Check + '.xml')
         $evidence = $null
-        if ($row.Status -ne 'Unknown') {
+        if ($row.Status -notin @('Unknown','Deferred') -and $row.Check -notin $SkipEvidence) {
             if (-not (Test-Path -LiteralPath $file)) { throw "Missing evidence: $file" }
             $evidence = Import-Clixml -LiteralPath $file
             if ($row.Check -eq 'NetworkInventory') {
@@ -48,10 +48,12 @@ function Read-Snapshot {
 }
 
 $current = Read-Snapshot $CurrentRun
-$previous = if ($PreviousRun) { Read-Snapshot $PreviousRun } else { @{} }
+$deferredChecks = @($current.Keys | Where-Object { $current[$_].Status -eq 'Deferred' })
+$previous = if ($PreviousRun) { Read-Snapshot $PreviousRun -SkipEvidence $deferredChecks } else { @{} }
 $changes = @(foreach ($name in (@(@($current.Keys) + @($previous.Keys)) | Sort-Object -Unique)) {
     $before = $previous[$name]
     $after = $current[$name]
+    if ($null -ne $after -and $after.Status -eq 'Deferred') { continue }
     $kind = if (-not $PreviousRun) { 'Baseline' } elseif (-not $before) { 'Added' } elseif (-not $after) { 'Removed' }
         elseif ($before.Status -ne $after.Status -or $before.Error -ne $after.Error -or $before.Evidence -cne $after.Evidence) { 'Changed' } else { 'Unchanged' }
     if ($kind -ne 'Unchanged') {
@@ -63,5 +65,6 @@ $changes = @(foreach ($name in (@(@($current.Keys) + @($previous.Keys)) | Sort-O
     BaselineCreated=(-not $PreviousRun)
     ChangeCount=$(if ($PreviousRun) { $changes.Count } else { 0 })
     UnknownChecks=@($current.Keys | Where-Object { $current[$_].Status -eq 'Unknown' } | Sort-Object)
+    DeferredChecks=@($current.Keys | Where-Object { $current[$_].Status -eq 'Deferred' } | Sort-Object)
     Changes=$changes
 }
