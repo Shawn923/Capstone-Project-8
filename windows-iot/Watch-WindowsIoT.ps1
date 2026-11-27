@@ -5,6 +5,13 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $config = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
 $stateDirectory = [string]$config.StateDirectory
+$retentionDays = 30
+if ($config.PSObject.Properties['RetentionDays']) {
+    $retentionDays = [int]$config.RetentionDays
+}
+if ($retentionDays -lt 1 -or $retentionDays -gt 3650) { throw 'RetentionDays must be between 1 and 3650.' }
+$run = $null
+$previousRun = $null
 $lock = $null
 try {
     $lock = [IO.File]::Open((Join-Path $stateDirectory 'monitor.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
@@ -33,5 +40,12 @@ try {
     "$(Get-Date -Format o) $($_.Exception.Message)" | Add-Content -LiteralPath (Join-Path $stateDirectory 'Failures.log') -Encoding UTF8
     throw
 } finally {
-    if ($null -ne $lock) { $lock.Dispose() }
+    if ($null -ne $lock) {
+        try {
+            & (Join-Path $PSScriptRoot 'Remove-StaleIoTEvidence.ps1') -StateDirectory $stateDirectory -RetentionDays $retentionDays -PreserveRuns @($run,$previousRun)
+        } catch {
+            "$(Get-Date -Format o) Cleanup failed: $($_.Exception.Message)" | Add-Content -LiteralPath (Join-Path $stateDirectory 'Failures.log') -Encoding UTF8
+            throw
+        } finally { $lock.Dispose() }
+    }
 }

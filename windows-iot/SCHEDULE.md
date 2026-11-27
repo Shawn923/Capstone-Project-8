@@ -16,7 +16,23 @@ Read `%ProgramData%\WindowsIoT-Verification\State\Latest.txt` for the latest res
 
 Comparison ignores record order, process IDs, event log record counts, last boot time, and established TCP connections. Listener addresses/ports/process names, firewall scope, registry settings, services, software, signatures, routes, and other collected configuration remain compared. Normal activity such as signature updates, service state transitions, and ephemeral listening ports can therefore produce changes; changes do not necessarily mean a new vulnerability. Raw evidence retains the ignored fields. Only collected state is checked: this does not monitor file contents or detect every change on the PC. Evidence hashes are produced by the verifier before the monitor adds its change reports.
 
-Task overlap is prevented, and collection has a 30-minute execution limit. The task does not wake the PC or catch up missed runs outside its schedule; default Windows power conditions can also defer execution. Check LastRunTime/LastTaskResult after installation. No retention deletion is performed: monitor disk space and archive evidence through the approved process. UWF can discard scripts, task registration, or reports after reboot; arrange persistence through approved device servicing before installation.
+Task overlap is prevented, and collection has a 30-minute execution limit. The task does not wake the PC or catch up missed runs outside its schedule; default Windows power conditions can also defer execution. Check LastRunTime/LastTaskResult after installation. UWF can discard scripts, task registration, or reports after reboot; arrange persistence through approved device servicing before installation.
+
+## Automatic retention
+
+Scheduled monitoring removes evidence run folders older than **30 days** by default, using the collection timestamp in each folder name. Choose another period at installation, for example `-RetentionDays 90` (1–3650 days). It also removes timestamped entries older than the same cutoff from `Failures.log`, including their continuation lines. Unrecognized log entries and unrelated files are retained.
+
+Cleanup runs at the end of each monitor invocation while its exclusive lock is held, including handled collection failures. A powered-off PC or a forcibly terminated task cannot perform cleanup; the next invocation retries. It preserves the current run, the previous comparison run, and the runs referenced by `previous-run.txt` and `Latest.json`, even when older than the cutoff. Latest reports and configuration are retained. Paths containing directory links are refused or skipped. Cleanup does not affect standalone verification output outside the scheduled State directory. Archive evidence before its retention period expires if longer-term storage is required.
+
+For an already installed deployment, disable the task and wait for any active run to finish. Copy the updated `Watch-WindowsIoT.ps1` and new `Remove-StaleIoTEvidence.ps1` into `%ProgramData%\WindowsIoT-Verification`, then re-enable the task. Existing config files default to 30 days; optionally add a numeric `RetentionDays` property to `config.json`. Updating repository files alone does not update installed copies. The installer still refuses to overwrite an existing deployment.
+
+Preview eligible removals without deleting anything (from this script directory):
+
+```powershell
+.\Remove-StaleIoTEvidence.ps1 -StateDirectory "$env:ProgramData\WindowsIoT-Verification\State" -RetentionDays 30 -WhatIf
+```
+
+The monitor invokes cleanup automatically under its lock. Do not manually run deleting cleanup concurrently with an active collection.
 
 Inspect, run once during an approved idle period, or remove the schedule:
 

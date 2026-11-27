@@ -4,6 +4,7 @@
 param(
     [ValidatePattern('^([01][0-9]|2[0-3]):[0-5][0-9]$')][string]$At = '02:00',
     [switch]$Hourly,
+    [ValidateRange(1,3650)][int]$RetentionDays = 30,
     [string[]]$ManufacturingPaths = @()
 )
 Set-StrictMode -Version Latest
@@ -23,13 +24,13 @@ foreach ($sid in @('S-1-5-18','S-1-5-32-544')) {
     $acl.AddAccessRule($rule)
 }
 Set-Acl -LiteralPath $installDirectory -AclObject $acl
-foreach ($name in @('Verify-WindowsIoT.ps1','Compare-IoTEvidence.ps1','Watch-WindowsIoT.ps1','Findings.csv')) {
+foreach ($name in @('Verify-WindowsIoT.ps1','Compare-IoTEvidence.ps1','Watch-WindowsIoT.ps1','Remove-StaleIoTEvidence.ps1','Findings.csv')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $installDirectory
 }
 $stateDirectory = Join-Path $installDirectory 'State'
 New-Item -ItemType Directory -Path $stateDirectory | Out-Null
 $configPath = Join-Path $installDirectory 'config.json'
-@{ StateDirectory=$stateDirectory; ManufacturingPaths=@($ManufacturingPaths) } | ConvertTo-Json |
+@{ StateDirectory=$stateDirectory; ManufacturingPaths=@($ManufacturingPaths); RetentionDays=$RetentionDays } | ConvertTo-Json |
     Set-Content -LiteralPath $configPath -Encoding UTF8
 $arguments = '-NoProfile -NonInteractive -File "{0}" -ConfigPath "{1}"' -f (Join-Path $installDirectory 'Watch-WindowsIoT.ps1'),$configPath
 $action = New-ScheduledTaskAction -Execute "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument $arguments -WorkingDirectory $installDirectory
