@@ -1,0 +1,9 @@
+{
+  "RunId": "REPLACE with RunId from the change journal",
+  "Computer": "REPLACE with the target computer name",
+  "Checks": [
+    {"Id": "effective-policy", "Passed": false, "ReviewedBy": "", "ObservedAtUtc": "", "Evidence": "Reference the effective policy review and any GPO/MDM/runtime exceptions after reboot."},
+    {"Id": "application-startup", "Passed": false, "ReviewedBy": "", "ObservedAtUtc": "", "Evidence": "Reference the operator's completed post-reboot application/login check."},
+    {"Id": "file-transfer", "Passed": false, "ReviewedBy": "", "ObservedAtUtc": "", "Evidence": "Reference the completed approved non-production file transfer/authentication test."}
+  ]
+}

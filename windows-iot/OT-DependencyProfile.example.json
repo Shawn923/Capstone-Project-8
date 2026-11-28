@@ -1,0 +1,27 @@
+{
+  "SchemaVersion": 1,
+  "Name": "REPLACE with the approved machine/workflow profile",
+  "ReviewedBy": "",
+  "ReviewedAtUtc": "",
+  "ChangeTicket": "",
+  "Dependencies": {
+    "SmbInventoryComplete": false,
+    "SmbPeers": [],
+    "RequiredRemoteAccess": ["RDP", "WinRM"],
+    "AutoLogonRequired": true,
+    "PrintingRequired": true,
+    "LlmnrRequired": true,
+    "RequiredServices": [],
+    "ServiceAccounts": [],
+    "AccountPolicyTested": false,
+    "DefenderCompatibilityTested": false,
+    "FirewallRulesReviewed": false,
+    "LogCollectionReviewed": false,
+    "RecoveryAccessTested": false
+  },
+  "WorkflowChecks": [
+    {"Id": "effective-policy", "Kind": "Manual", "Description": "Review post-reboot effective GPO/MDM/local policy and runtime behavior for selected settings, including any unavailable gpresult evidence."},
+    {"Id": "application-startup", "Kind": "Manual", "Description": "Operator confirms the approved manufacturing application startup/login workflow after reboot without actuating equipment."},
+    {"Id": "file-transfer", "Kind": "Manual", "Description": "Operator verifies an approved non-production test-file transfer and authentication through the required manufacturing path."}
+  ]
+}

@@ -1,56 +1,148 @@
 # Windows IoT hardening from Findings.csv
 
-`Harden-WindowsIoT.ps1` targets the standalone Windows 10 IoT Enterprise LTSC build 19044 device in `Findings.csv`. Apply requires elevated, 64-bit Windows PowerShell 5.1 and an IoT Enterprise edition (build 19044 or newer). It does not support IoT Core. The script has not been applied to this workstation.
+## Interactive menu
 
-## Run
+Readiness and preview show a numbered checklist with plain-language control descriptions. The original eleven controls start selected on first use. Pressing R saves the exact selection to selected-controls.json beside the menu; future visits and menu restarts reload it. Cancelling does not overwrite the saved choices. Enter numbers separated by commas to toggle controls, `N` to clear the selection, `R` to continue, or `0` to cancel. An empty selection never falls back to defaults. Only selected controls are checked/planned; missing prerequisites are reported rather than silently added.
 
-Preview the baseline without elevation or system changes:
+The menu does not use dependency profiles. Selections are preferences, not applied settings or a reviewed plan. Apply requires a reviewed exported plan and maintenance confirmation; the plan determines which controls are applied. Compatibility and recovery readiness are not automatically established. Direct script commands still accept an optional dependency profile for additional compatibility checks.
+
+Run `.\Start-IoTMenu.ps1` from this directory in Windows PowerShell 5.1 or later. The main menu has three choices: **Check security** (reduced ActiveOT verification), **Maintenance** (readiness, preview/plan export, apply, post-reboot checks, and recovery), and **Reports and help** (folders and HTML export). Choose **0** to exit, or **0/Enter** in a submenu to return. Actions return to the main menu when finished. Enter paths relative to your current PowerShell directory or use absolute paths; double quotes around paths are optional.
+
+Apply requires explicit `MAINTENANCE` and `APPLY` confirmations. Rollback previews before requesting `RESTORE` and `MAINTENANCE`. Validation also requires maintenance confirmation. Existing script checks remain authoritative; the menu does not elevate automatically. Apply/restore require elevated 64-bit Windows PowerShell. Recovery and validation use the scripts archived in the selected trusted run directory.
+
+Plan exports require a new filename. Review the exported JSON separately before applying. Direct commands below remain available for automation and advanced parameters, including optional workflow checks and custom output directories. Report shortcuts use the default output directories.
+
+Hardening is **maintenance-only**. ActiveOT is the monitoring profile, not permission to change a running controller. The scripts do not detect whether equipment is safe to stop or reboot. Apply/restore require elevated 64-bit Windows PowerShell, IoT Enterprise desktop build 19044 or later, and UWF disabled for the current/next boot. No automatic reboot or machinery operation is performed.
+
+## Select controls and inspect actual state
+
+### Consolidated preflight
+
+Choose **Maintenance > Check readiness** to run preflight for the default controls. For an explicit selection:
 
 ```powershell
-.\Harden-WindowsIoT.ps1
+.\Harden-WindowsIoT.ps1 -Preflight -ControlId UAC,WDigest -DependencyProfile .\machine-profile.json | Format-Table -Wrap
 ```
 
-Apply during a maintenance window after testing manufacturing share access on a representative device:
+Preflight collects PowerShell/architecture, elevation, OS, UWF, dependency/recovery declarations, and individual control results without applying settings. Account-policy selection also checks domain membership. A failed probe does not hide the remaining checks. Unreadable configuration remains a blocker. Omitting the optional profile produces a Review notice rather than blocking selected controls. As with ordinary preview, reads can create temporary diagnostic files or Windows logs. Preflight does not test recovery access or authorize maintenance; apply still performs its own authoritative checks. Use `-Preflight` separately from `-Apply`.
+
+### HTML reports
+
+Choose **Reports and help > Save an HTML report** to export an offline report from a plan or a hardening run. Direct examples:
 
 ```powershell
-.\Harden-WindowsIoT.ps1 -Apply
+.\Export-IoTHardeningReport.ps1 -PlanPath .\reviewed-plan.json -OutputPath .\hardening-report-plan.html
+.\Export-IoTHardeningReport.ps1 -RunDirectory $runDirectory -OutputPath .\hardening-report-run.html
 ```
 
-Preview additional controls, then use the same selected options with `-Apply`. `-Apply -WhatIf` runs read-only platform checks without creating backups or applying changes.
+Reports show before/desired values, recorded after values for runs, statuses, errors, dependency issues, and recovery limits. Run reports also cover partial failures using the saved journal. HTML encodes evidence text and loads no external assets. Choose a new output filename; existing files are never overwritten. Reports summarize saved evidence, not live state, authenticated approval, or post-reboot acceptance. Review the separate validation JSON for acceptance. Reports contain machine details: keep them in approved storage. The example `hardening-report*.html` filenames in this directory are excluded from Git.
+
+Changing the control module invalidates previously exported plans. Export and review a fresh plan after updating; keep using archived recovery scripts for existing runs.
+
+### Repeatable regression tests
 
 ```powershell
-.\Harden-WindowsIoT.ps1 -RequireSmbSigning -SetAccountPolicy -DisableLlmnr
-.\Harden-WindowsIoT.ps1 -Apply -RequireSmbSigning -SetAccountPolicy -DisableLlmnr -WhatIf
+.\tests\Run-Tests.ps1
 ```
 
-Baseline: disables insecure SMB client guest logons; keeps SMBv1 server disabled; enables firewall profiles with inbound default block; enables Defender real-time monitoring; preserves UAC, NLA, Guest-account disablement and AutoRun restrictions; explicitly disables WDigest plaintext caching; increases the Security log to at least 128 MiB without shrinking larger logs. Existing allowed firewall exceptions remain allowed. SMBv1 client feature removal is a separate dependency review.
+The dependency-free suite runs in Windows PowerShell 5.1 and exits with an error on a failed assertion. Its 31 test cases cover source parsing, apply guards, partial-write handling, compliant-setting skips, plan serialization/comparison, stale-state rejection, rollback conflicts/order and prerequisite protection, journal failures/persistence, dependency checks, stronger-setting preservation, scoped setters, preflight aggregation, HTML escaping/overwrite protection, workflow attestations, validation acceptance, menu routing/cancellation, evidence comparison, and alert planning. Configuration calls are mocked. Temporary report, journal, and evidence files are created and removed. A real worker process executes harmless synthetic success/failure commands and a sleep to test timeout termination.
 
-Disabling guest SMB can break unauthenticated NAS or manufacturing shares. Confirm authenticated access to `CBAM25Deploy` and other required peers. Enabling Defender can affect third-party antivirus coexistence; this baseline assumes the active Defender installation reported in the findings. Tamper protection and managed policy can prevent changes; the script reports verification failures rather than overriding those protections.
+This is software regression coverage, not an OT acceptance test or exhaustive execution of every branch. Actual setters, full live collection, scheduled-task installation, event-log delivery, baseline approval, production evidence cleanup, reboots, UWF transitions, vendor applications, and recovery on representative hardware are not exercised by this suite. Preflight still has no aggregate execution deadline and is intended for maintenance/test use, not validated production polling. Run the suite on a development/test workstation; live equipment validation requires its own approved procedure.
 
-## Optional controls
+```powershell
+.\Harden-WindowsIoT.ps1 -ListControls
+.\Harden-WindowsIoT.ps1 -ControlId UAC,WDigest
+```
 
-| Option | Finding addressed / operational impact |
-| --- | --- |
-| `-RequireSmbSigning` | Requires client and server signing; test every legacy SMB peer first. |
-| `-SetAccountPolicy` | Sets local minimum password length 14, lockout threshold 10, lockout duration/reset 15 minutes. Override length (8–14) and threshold (5–20) with parameters. Does not enforce complexity, rotate existing passwords, or establish domain policy. Test unattended/service-account workflows and recovery access. |
-| `-DisableRemoteAccess` | Disables RDP acceptance and solicited/unsolicited Remote Assistance; stops/disables WinRM and RemoteRegistry. Use a local console: management sessions can be lost. Does not remove third-party agents, firewall exceptions, or all remote-access paths. |
-| `-DisableAutoLogon` | Turns off automatic logon; can stop the kiosk/operator workflow after reboot. Does not export or remove registry passwords or LSA secrets; clean stored credentials using the approved provisioning procedure. |
-| `-DisableLlmnr` | Disables LLMNR policy; verify DNS and peer discovery dependencies. |
-| `-DisablePrinting` | Stops/disables Spooler; verify manufacturing software does not depend on printing. |
-| `-EnableScriptBlockLogging` | Enables script block logging; logs may include secrets or production data. Secure access and configure approved retention/collection. Does not enable transcription/module logging. |
-| `-UpdateDefenderSignatures` | Calls Update-MpSignature using configured update sources; may initiate network access. On isolated devices, use approved offline security intelligence packages. Verification requires signature age no more than two days. |
+The default selection retains the original eleven controls. Use `-ControlId` for an exact selection, or `-ExcludeControlId` to omit controls. Unknown IDs are rejected. Optional switches remain available during planning: RequireSmbSigning, SetAccountPolicy, DisableRemoteAccess, DisableAutoLogon, DisableLlmnr, DisablePrinting, EnableScriptBlockLogging, and UpdateDefenderSignatures.
 
-UWF must be disabled in both the current and next session. Unknown or pending states stop apply. Arrange persistence through the device's approved UWF maintenance procedure; the script does not commit overlays, change UWF state, or reboot.
+Preview now reads current settings and displays Before, Desired, Status, dependency issues and rollback support. It does not change configuration. Some reads require elevation; account-policy preview uses a temporary secedit export and Windows may write its normal diagnostic logs. Statuses are AlreadyCompliant, WouldChange, Blocked, or Unknown. Compliant settings are not rewritten. Larger Security logs, stronger supported UAC prompt settings, and stronger existing password/lockout settings are preserved.
 
-## Evidence and recovery
+## Optional OT dependency checks
 
-Apply writes an Administrators/SYSTEM-only run directory under `%ProgramData%\WindowsIoT-Hardening` (override with `-OutputRoot`). It saves a firewall export, security policy export, run metadata, per-control pre-change CLIXML, and `results.csv`. Backup failure prevents that control from changing. Verification failure can leave a partial change; other controls continue and the script ends with a terminating error if any failed. `Verified` means the immediate check passed, not that the original finding or runtime effectiveness is fully resolved.
+Copy `OT-DependencyProfile.example.json` to a machine-specific file and complete it with the operator/vendor if using the optional dependency checks. The template deliberately has no reviewer approval and blocks unreviewed changes.
 
-Have a tested device image and recovery access before rollout. These snapshots support manual recovery; they are not a full backup or automatic rollback. To recover, review the affected control's `*-before.xml` with `Import-Clixml`, restore its saved setting using the corresponding Set cmdlet, and reassess. For registry controls restore the recorded value/type, or remove only the named value if `Present` was false. AutoAdminLogon uses REG_SZ. Restore service startup type and running state from its snapshot. Restore log capacity only after evaluating retained-event loss. Signature updates have no rollback here.
+Record:
+- Reviewer, review timestamp, change ticket and tested recovery access.
+- Complete required SMB peer inventory, including guest/SMBv1 requirements and signing support.
+- Required remote access, automatic logon, printing, name resolution, and services.
+- Service accounts and account-policy compatibility testing.
+- Defender/application compatibility, required firewall flows, and logging/data-handling review.
+- Required post-reboot workflow checks.
 
-For account policy use the saved security-policy INF to identify original values and restore the changed password/lockout fields with `net accounts`. A full `secedit /configure` import can overwrite unrelated policies and should not be used casually. Full firewall recovery is `netsh advfirewall import <path-to-firewall-before.wfw>`; this also replaces changes made since the snapshot. Prefer restoring only the three saved profile settings when possible. Protect and retain these artifacts outside the device through the approved backup process.
+Example peer entry:
 
-After an approved reboot, rerun the original assessment and validate manufacturing application startup, authenticated file transfers, operator access, and monitoring. No system restart, patch installation, account deletion, share ACL edits, USB driver changes, firmware changes, or application-control enforcement is performed.
+```json
+{"Name":"approved-file-server","RequiresGuest":false,"RequiresSmb1":false,"SupportsSigning":true}
+```
+
+Do not mark requirements false merely to bypass a conflict. The profile must describe actual dependencies. For example, required RDP blocks RDP-Off, required printing blocks Service-Spooler, and an incompatible peer blocks SMB signing. If a profile is supplied, missing review information blocks changed controls. Omitting the profile skips these declared compatibility checks; control prerequisites still apply. These declarations do not actively probe or establish compatibility.
+
+## Export, review, then apply a plan
+
+For the menu workflow, select controls and save a plan without a dependency profile, then use Apply a reviewed plan. Direct equivalent: `.\Harden-WindowsIoT.ps1 -ControlId UAC,WDigest -ExportPlan .\reviewed-plan.json`, followed during maintenance by `.\Harden-WindowsIoT.ps1 -Apply -MaintenanceWindow -ApprovedPlan .\reviewed-plan.json`. The examples below demonstrate optional profile checks; if used at export, supply the same profile at apply.
+
+```powershell
+.\Harden-WindowsIoT.ps1 -ControlId UAC,WDigest,SMB-Guest,SMB-Signing -DependencyProfile .\machine-profile.json -ExportPlan .\reviewed-plan.json
+```
+
+Review the JSON's actual Before/Desired values and dependency decisions. Then, during approved maintenance:
+
+```powershell
+.\Harden-WindowsIoT.ps1 -Apply -MaintenanceWindow -ApprovedPlan .\reviewed-plan.json -DependencyProfile .\machine-profile.json
+```
+
+Apply takes selection and password-policy parameters from the saved plan. Do not repeat control switches with Apply. Add `-WhatIf` to preview apply without changing settings; platform and read-only state checks still run. Plan, computer, control implementation, profile and current state must match review. A stale or blocked plan is rejected before writes. Guarding the plan files is important: they are not cryptographically signed approvals.
+
+All controls are treated as critical: the first write, dependency or verification failure stops subsequent changes. No automatic rollback is initiated. Completed changes remain journaled for deliberate recovery. The engine checks dependencies again immediately before each change. Managed-policy conflicts or Defender tamper protection are reported, not bypassed. Account policy changes are limited to standalone devices.
+
+Each run creates a protected directory under `%ProgramData%WindowsIoT-Hardening` with the reviewed plan, dependency profile, version-matched recovery/validation scripts, and `journal.xml`. The journal records before/after snapshots, attempts, results and errors. Journal writes precede modifications. If execution is interrupted before a reliable post-change snapshot exists, automatic recovery refuses to guess.
+
+## Preview and perform rollback
+
+Use the recovery scripts archived in the affected run directory to retain the matching control implementation:
+
+```powershell
+& "$runDirectory\Restore-IoTHardening.ps1" -RunDirectory $runDirectory
+& "$runDirectory\Restore-IoTHardening.ps1" -RunDirectory $runDirectory -Apply -MaintenanceWindow
+```
+
+Set `$runDirectory` to the actual path printed by Apply. Preview performs no setting writes. Optional `-ControlId` limits recovery to named controls from that run. Rollback:
+- Considers only controls for which a write was attempted, in reverse order.
+- Restores only owned fields that changed, preserving registry value types and original value absence.
+- Restores saved service startup/running state and delayed-start configuration.
+- Refuses to overwrite intervening changes or restore a prerequisite while an unselected changed dependent remains applied.
+- Stops on the first conflict, unsupported action or restoration failure. There is no force-overwrite switch.
+
+Signature updates are not reversible here. Security-log shrinking is manual because it can discard events. Use selective rollback to recover other controls after separately reviewing these cases. Password policy restoration does not reverse password changes or authentication events; service restart and settings restoration do not establish workflow health. An interrupted or partially failed rollback can require manual recovery. These are configuration snapshots, not full system backups.
+
+Old v1 backups from the previous script are not accepted by the v2 rollback command; use their original manual recovery procedure. Keep a tested device image and recovery access.
+
+## Validate after reboot
+
+After the operator's approved reboot, run the archived validator:
+
+```powershell
+& "$runDirectory\Test-IoTHardening.ps1" -RunDirectory $runDirectory -MaintenanceWindow
+```
+
+The first report will normally be incomplete until workflow evidence is supplied. Validation checks boot time, persisted settings, live firewall ActiveStore/Defender state, services and applicable configuration APIs. It captures gpresult computer-policy evidence. Registry/account-policy controls remain Review pending an explicit effective-policy attestation; a matching registry value is not claimed to prove all runtime behavior. Unavailable gpresult output is recorded and must be addressed in that review.
+
+Complete `WorkflowEvidence.example.json` using the journal RunId, computer name, reviewer, post-boot observation times, pass/fail results and evidence references. Default required checks are effective-policy, application-startup and file-transfer. Then:
+
+```powershell
+& "$runDirectory\Test-IoTHardening.ps1" -RunDirectory $runDirectory -MaintenanceWindow -WorkflowEvidencePath .\workflow-evidence.json
+```
+
+The report accepts a change only after a new boot, successful apply, valid live checks and every required workflow check passing. Pending/missing/future/pre-boot attestations fail acceptance. Acceptance explicitly combines machine observations and attributed human review; it does not certify machine safety. Rollback and failed apply runs cannot be accepted as successful hardening.
+
+Profiles may also define read-only Process, Service or FileTransfer checks. Add `-RunWorkflowChecks` to execute them during maintenance. Process checks require Name and executable Path; Service checks require Name and ExpectedState. FileTransfer checks require SourcePath, DestinationPath and ExpectedSha256 for two distinct approved test files no larger than 16 MiB. They compare existing files to the approved hash: they never initiate transfers, start applications, or actuate equipment. Accessing an explicitly supplied network path can generate authenticated SMB traffic and wait on the server. Effective-policy remains a required manual review.
+
+Validation writes a separate timestamped report and does not automatically approve a monitoring baseline. Review and approve that baseline separately after acceptance.
+
+## Validation performed
+
+Synthetic tests exercise plan serialization, compliant-setting skips, critical failure/partial-write handling, reverse rollback, scoped field restoration, stale-state conflicts, prerequisite protection, unsupported recovery, profile conflicts, preservation of stronger settings, and post-boot evidence/acceptance rules. Setter tests intercept Windows commands so real configuration is untouched. UAC-only live previews were also checked on the development PC. No hardening or rollback has been applied to this PC or production IoT equipment.
 
 ## Findings requiring separate work
 
