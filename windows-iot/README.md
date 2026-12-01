@@ -1,47 +1,18 @@
-# Windows IoT Security Toolkit
+# Using the Windows IoT toolkit
 
-From this directory, launch the menu in Windows PowerShell 5.1:
+Run these commands from `windows-iot` in 64-bit Windows PowerShell 5.1.
 
-```powershell
-.\Start-IoTMenu.ps1
-```
-
-The menu offers security checks, maintenance, reports/help, and scheduled Quick checks. Quick checks collect six focused checks; full checks collect all 28 during maintenance. Hardening applies only a reviewed plan during an approved maintenance window.
-
-## Project layout
-
-| Location | Purpose |
+| Task | Command |
 | --- | --- |
-| `Start-IoTMenu.ps1` | Interactive entry point |
-| `scripts/` | Hardening, verification, scheduling, reporting, and recovery commands |
-| `modules/` | Shared hardening logic |
-| `templates/` | Example JSON inputs and source findings |
-| `config/` | Saved control selection and machine-specific plans/settings |
-| `docs/` | Detailed operating instructions |
-| `tests/` | Regression suite and explicitly invoked live-test helpers |
-| `Verification/` | Generated scan evidence, retained in its existing location |
+| Open the menu | `.\Start-IoTMenu.ps1` |
+| List security checks | `.\scripts\Verify-WindowsIoT.ps1 -ListChecks` |
+| List hardening controls | `.\scripts\Harden-WindowsIoT.ps1 -ListControls` |
+| Run regression tests | `.\tests\Run-Tests.ps1` |
 
-The checklist remembers choices in `config/selected-controls.json`. Preview/save and Apply default to `config/reviewed-plan.json`. Existing selections and plans were moved into `config/`; they were not regenerated or approved by this reorganization. Live-test result files are grouped under `config/live-results/`.
+## Operating guides
 
-Run the regression suite:
-
-```powershell
-.\tests\Run-Tests.ps1
-```
-
-Direct commands now live in `scripts/`, for example:
-
-```powershell
-.\scripts\Harden-WindowsIoT.ps1 -ListControls
-.\scripts\Verify-WindowsIoT.ps1 -ListChecks
-```
-
-## Instructions
-
-- [Hardening, plans, recovery, and validation](docs/HARDENING.md)
-- [Verification and evidence](docs/VERIFY.md)
-- [Scheduled verification](docs/SCHEDULE.md)
-- [Baselines and alerts](docs/BASELINE-AND-ALERTS.md)
-- [ActiveOT scope and limits](docs/ACTIVE-OT.md)
-
-Run examples in these documents from the `windows-iot` directory. Existing recovery archives and installed scheduled-task copies under ProgramData are unchanged. Recovery scripts archived with a run continue to load their adjacent version-matched module. Updating this checkout does not automatically update a scheduled installation.
+- [Quick and full scans](docs/VERIFY.md) covers evidence and status meanings. Standalone scans save reports in `Verification/`.
+- [ActiveOT monitoring](docs/ACTIVE-OT.md) covers the six scheduled checks, resource limits, and device validation.
+- [Scheduling](docs/SCHEDULE.md) covers daily or hourly setup and updating an installed task after changing this checkout.
+- [Baselines and alerts](docs/BASELINE-AND-ALERTS.md) covers change detection and local event logs.
+- [Hardening and recovery](docs/HARDENING.md) covers previewing changes, applying a reviewed plan during maintenance, and restoring settings. See [local configuration](config/README.md) for saved plans.
