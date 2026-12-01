@@ -27,7 +27,7 @@ foreach ($sid in @('S-1-5-18','S-1-5-32-544')) {
 }
 Set-Acl -LiteralPath $installDirectory -AclObject $acl
 foreach ($name in @('Verify-WindowsIoT.ps1','Invoke-BoundedIoTCheck.ps1','Invoke-IoTCheckWorker.ps1','Compare-IoTEvidence.ps1','Watch-WindowsIoT.ps1','Remove-StaleIoTEvidence.ps1','Approve-IoTBaseline.ps1','Get-IoTApprovedBaseline.ps1','Get-IoTAlertPlan.ps1','Send-IoTAlert.ps1','Findings.csv')) {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $installDirectory
+    Copy-Item -LiteralPath $(if ($name -eq 'Findings.csv') { Join-Path (Split-Path -Parent $PSScriptRoot) 'templates/Findings.csv' } else { Join-Path $PSScriptRoot $name }) -Destination $installDirectory
 }
 $stateDirectory = Join-Path $installDirectory 'State'
 New-Item -ItemType Directory -Path $stateDirectory | Out-Null

@@ -5,7 +5,7 @@ param()
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
-$modulePath=Join-Path $root 'Hardening.Core.psm1'
+$modulePath=Join-Path $root 'modules/Hardening.Core.psm1'
 $script:passed=0
 function Assert($Condition,[string]$Message) { if (-not $Condition) { throw $Message } }
 function Test-Case([string]$Name,[scriptblock]$Body) {
@@ -40,7 +40,7 @@ function New-Journal {
 
 Test-Case 'PowerShell source parses' {
     param($module)
-    foreach ($file in Get-ChildItem -LiteralPath @($root,$PSScriptRoot) -File | Where-Object Extension -in @('.ps1','.psm1')) {
+    foreach ($file in Get-ChildItem -LiteralPath @($root,$PSScriptRoot,(Join-Path $root 'scripts'),(Join-Path $root 'modules')) -File | Where-Object Extension -in @('.ps1','.psm1')) {
         $tokens=$null; $errors=$null
         $null=[Management.Automation.Language.Parser]::ParseFile($file.FullName,[ref]$tokens,[ref]$errors)
         Assert ($errors.Count -eq 0) "Parse errors in $($file.Name): $errors"
@@ -145,8 +145,8 @@ Test-Case 'Menu cancellation prevents apply' {
     $menuPath=Join-Path $root 'Start-IoTMenu.ps1'
     $source=(Get-Content -LiteralPath $menuPath -Raw).Replace('& $Path @Arguments | & $display | Out-Host', 'throw "Unexpected script execution"').Replace('param()', 'param(); $PSScriptRoot = Split-Path -Parent $menuPath')
     $script:answers=New-Object 'Collections.Generic.Queue[string]'
-    $fixture=Join-Path $root 'OT-DependencyProfile.example.json'
-    foreach ($answer in @('2','3',$fixture,'','2','3',$fixture,'MAINTENANCE','','0')) { $script:answers.Enqueue($answer) }
+    $fixture=Join-Path $root 'templates/OT-DependencyProfile.example.json'
+    foreach ($answer in @('2','3',$fixture,'','2','3',$fixture,'n','2','3',$fixture,'invalid','0')) { $script:answers.Enqueue($answer) }
     $script:unexpected=$false
     function Read-Host { param($Prompt) if (-not $script:answers.Count) { throw 'Unexpected prompt' }; $script:answers.Dequeue() }
     function Write-Host { param($Object,$ForegroundColor) if ([string]$Object -like '*Unexpected script execution*') { $script:unexpected=$true } }
@@ -154,5 +154,6 @@ Test-Case 'Menu cancellation prevents apply' {
     Assert (-not $script:unexpected -and $script:answers.Count -eq 0) 'Cancellation executed a script'
 }
 . (Join-Path $PSScriptRoot 'Safety.Tests.ps1')
+. (Join-Path $PSScriptRoot 'Apply.Tests.ps1')
 Remove-Module Hardening.Core -ErrorAction SilentlyContinue
 Write-Host "$script:passed regression tests passed. No machine settings were changed."

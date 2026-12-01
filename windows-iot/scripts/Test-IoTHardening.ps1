@@ -10,6 +10,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if (-not $MaintenanceWindow) { throw 'Post-reboot validation requires -MaintenanceWindow; it is not the ActiveOT collector.' }
 $modulePath=Join-Path $PSScriptRoot 'Hardening.Core.psm1'
+if (-not (Test-Path -LiteralPath $modulePath)) { $modulePath=Join-Path (Split-Path -Parent $PSScriptRoot) 'modules/Hardening.Core.psm1' }
 Import-Module $modulePath -Force -DisableNameChecking
 $os=Assert-IoTMaintenanceHost
 $journal=Read-IoTHardeningJournal $RunDirectory (Get-FileHash -LiteralPath $modulePath -Algorithm SHA256).Hash

@@ -3,7 +3,7 @@
 Verification now defaults to `ActiveOT`. This is a reduced collection profile designed to limit interference, not a certification that it is safe for every controller or real-time workload. The hardening script still changes security configuration and belongs in an approved maintenance window.
 
 ```powershell
-.\Verify-WindowsIoT.ps1
+.\scripts\Verify-WindowsIoT.ps1
 ```
 
 ActiveOT collects six checks: Defender protection, Defender signature age, firewall profile defaults, selected registry security policies, SMB server configuration, and SMB client configuration. It performs no network probing, file-content scanning, policy export, firmware access, optional-feature servicing queries, or manufacturing-folder traversal. Firewall exceptions, groups, application control, software inventory, routes/listeners, event log inventory, account policy, boot/encryption, and other broader checks are marked **Deferred**, not Pass. Registry policy evidence remains a Review requiring interpretation.
@@ -24,13 +24,13 @@ Standalone ActiveOT collection can run without elevation. Its evidence directory
 Optional standalone limits:
 
 ```powershell
-.\Verify-WindowsIoT.ps1 -Profile ActiveOT -CheckTimeoutSeconds 5 -CollectionBudgetSeconds 45 -CheckDelayMilliseconds 1000
+.\scripts\Verify-WindowsIoT.ps1 -Profile ActiveOT -CheckTimeoutSeconds 5 -CollectionBudgetSeconds 45 -CheckDelayMilliseconds 1000
 ```
 
 Use the full inventory only during approved downtime, from elevated Windows PowerShell:
 
 ```powershell
-.\Verify-WindowsIoT.ps1 -Profile Maintenance -ManufacturingPaths 'C:\Production\Jobs'
+.\scripts\Verify-WindowsIoT.ps1 -Profile Maintenance -ManufacturingPaths 'C:\Production\Jobs'
 ```
 
 Maintenance retains the full collection logic; ActiveOT worker deadlines and pacing do not apply to it. `-ListChecks` displays which checks are selected for the chosen profile. Comparisons report DeferredChecks and skip their evidence, including old full-baseline XML imports. Approved baseline hashes are checked only for selected evidence plus the summary and metadata on an ActiveOT run. Deferred checks are not assessed for drift or integrity. An approved ActiveOT baseline is therefore a partial baseline; it does not replace periodic full maintenance assessments.
@@ -40,7 +40,7 @@ Maintenance retains the full collection logic; ActiveOT worker deadlines and pac
 For daily monitoring plus automatic 30-day retention cleanup, specify a cleanup time within a real maintenance window:
 
 ```powershell
-.\Install-IoTVerificationTask.ps1 -At '02:00' -CleanupAt '03:00' -RetentionDays 30
+.\scripts\Install-IoTVerificationTask.ps1 -At '02:00' -CleanupAt '03:00' -RetentionDays 30
 ```
 
 The times are examples, not a claim the machine is idle overnight. `-CleanupAt` creates a separate `WindowsIoT-Verification-Cleanup` task with a five-minute scheduler limit. It performs cleanup only, without collection, and uses the same exclusive lock. It does not detect whether equipment is idle. If no cleanup time is supplied, automatic deletion is deferred and the installer warns you. Run cleanup manually during maintenance if needed:

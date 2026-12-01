@@ -5,19 +5,19 @@ For recurring collection and comparison reports, see [Scheduled verification](SC
 Run `Verify-WindowsIoT.ps1` from 64-bit Windows PowerShell 5.1 on the target device. The default is now the reduced **ActiveOT** profile; see [limits and local test results](ACTIVE-OT.md). Full collection requires `-Profile Maintenance` and elevation during approved downtime:
 
 ```powershell
-.\Verify-WindowsIoT.ps1
+.\scripts\Verify-WindowsIoT.ps1
 ```
 
 To include the actual authorized manufacturing directories and choose an evidence destination:
 
 ```powershell
-.\Verify-WindowsIoT.ps1 -Profile Maintenance -ManufacturingPaths 'C:\Production\Jobs','D:\CAD' -OutputRoot 'D:\AuditEvidence'
+.\scripts\Verify-WindowsIoT.ps1 -Profile Maintenance -ManufacturingPaths 'C:\Production\Jobs','D:\CAD' -OutputRoot 'D:\AuditEvidence'
 ```
 
 Replace the example directories with real paths. Preview the inventory of checks without elevation or collection:
 
 ```powershell
-.\Verify-WindowsIoT.ps1 -ListChecks
+.\scripts\Verify-WindowsIoT.ps1 -ListChecks
 ```
 
 ActiveOT reads Defender, firewall profile, SMB, and registry configuration. The Maintenance profile additionally uses commands such as `Get-BitLockerVolume`, `Confirm-SecureBootUEFI`, `secedit /export`, `auditpol /get`, `Get-NetTCPConnection`, and `Get-AppLockerPolicy`. Neither profile changes security configuration, scans remote hosts, queries online update services, installs software, or reboots. Evidence access is limited to Administrators/SYSTEM and, for a non-elevated ActiveOT run, the collecting user. Windows utilities may also write normal diagnostic logs.

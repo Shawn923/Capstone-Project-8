@@ -5,13 +5,15 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 function Read-MenuPath {
-    param([string]$Prompt, [switch]$Optional, [switch]$Directory, [switch]$NewFile)
+    param([string]$Prompt, [switch]$Optional, [switch]$Directory, [switch]$NewFile, [string]$DefaultPath, [switch]$AllowMissing)
+    if ($DefaultPath) { $Prompt += " (Enter uses $DefaultPath)" }
     $value = (Read-Host $Prompt).Trim().Trim('"')
+    if (-not $value -and $DefaultPath) { $value = $DefaultPath }
     if (-not $value) {
         if ($Optional) { return $null }
         throw 'A path is required.'
     }
-    if ($NewFile) {
+    if ($NewFile -or ($AllowMissing -and -not (Test-Path -LiteralPath $value))) {
         $resolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($value)
         if (Test-Path -LiteralPath $resolved) { throw 'Export destination already exists. Choose a new filename.' }
         if (-not (Test-Path -LiteralPath (Split-Path -Parent $resolved) -PathType Container)) { throw 'Export parent directory does not exist.' }
@@ -33,7 +35,7 @@ function Read-MenuControls {
 }
 
 function Read-HardeningSelection {
-    Import-Module (Join-Path $PSScriptRoot 'Hardening.Core.psm1') -Force -DisableNameChecking
+    Import-Module (Join-Path $PSScriptRoot 'modules/Hardening.Core.psm1') -Force -DisableNameChecking
     $controls = @(Get-IoTHardeningControls)
     $labels = @{
         'SMB-Guest'='Disable insecure file-sharing guest access'; 'SMB1-Server'='Disable legacy SMBv1 server'
@@ -50,7 +52,7 @@ function Read-HardeningSelection {
     }
     $selected = @{}
     foreach ($control in $controls) { $selected[$control.Id] = [bool]$control.Default }
-    $selectionPath=Join-Path $PSScriptRoot 'selected-controls.json'
+    $selectionPath=Join-Path $PSScriptRoot 'config/selected-controls.json'
     if (Test-Path -LiteralPath $selectionPath) {
         $saved=Get-Content -LiteralPath $selectionPath -Raw | ConvertFrom-Json
         if ($saved.SchemaVersion -ne 1 -or $saved.ControlIds -isnot [array]) { throw 'Invalid saved control selection.' }
@@ -156,28 +158,42 @@ while ($true) {
     try {
         switch ($choice) {
             '1' {
-                Write-Host 'Running reduced ActiveOT checks. Results may include findings or checks needing review.'
-                Invoke-MenuScript (Join-Path $PSScriptRoot 'Verify-WindowsIoT.ps1') @{ Profile = 'ActiveOT' }
+                Write-Host "1. Quick check (6 checks; others deferred)`n2. Full check (all 28 checks; test machine or maintenance)`n0. Back"
+                $scan = (Read-Host 'Choose scan (Enter = quick)').Trim()
+                if ($scan -eq '2') {
+                    Write-Host 'Running full maintenance verification. This collects evidence; it does not apply hardening.'
+                    Invoke-MenuScript (Join-Path $PSScriptRoot 'scripts/Verify-WindowsIoT.ps1') @{ Profile = 'Maintenance' }
+                } elseif ($scan -in @('','1')) {
+                    Write-Host 'Running reduced ActiveOT checks. Deferred checks are available through Full check.'
+                    Invoke-MenuScript (Join-Path $PSScriptRoot 'scripts/Verify-WindowsIoT.ps1') @{ Profile = 'ActiveOT' }
+                } elseif ($scan -ne '0') { Write-Host 'Choose 1, 2, or 0.' }
             }
             '2' {
-                $script = Join-Path $PSScriptRoot 'Harden-WindowsIoT.ps1'
+                $script = Join-Path $PSScriptRoot 'scripts/Harden-WindowsIoT.ps1'
                 $arguments = @{}
                 $ids = @(Read-HardeningSelection)
                 if (-not $ids.Count) { break }
                 $arguments.ControlId = $ids
-                $export = Read-MenuPath 'New plan JSON path (Enter for preview only)' -Optional -NewFile
+                $export = Read-MenuPath 'Save plan JSON path' -NewFile -DefaultPath (Join-Path $PSScriptRoot 'config/reviewed-plan.json')
                 if ($export) { $arguments.ExportPlan = $export }
                 Invoke-MenuScript $script $arguments
                 if ($export) { Write-Host "Plan exported to $export. Review it before applying." }
             }
             '3' {
-                $plan = Read-MenuPath 'Reviewed plan JSON path'
+                $plan = Read-MenuPath 'Reviewed plan JSON path' -DefaultPath (Join-Path $PSScriptRoot 'config/reviewed-plan.json') -AllowMissing
+                if (-not (Test-Path -LiteralPath $plan -PathType Leaf)) {
+                    Write-Host 'No plan exists yet. Confirm your controls to create a plan for review.'
+                    $ids = @(Read-HardeningSelection)
+                    if (-not $ids.Count) { break }
+                    Invoke-MenuScript (Join-Path $PSScriptRoot 'scripts/Harden-WindowsIoT.ps1') @{ ControlId=$ids; ExportPlan=$plan }
+                    Write-Host "Plan created: $plan"
+                    Write-Host 'No settings were changed. Review the plan, then choose Apply a reviewed plan again.'
+                    break
+                }
                 Write-Host "Plan: $plan"
-                if (Confirm-MenuMaintenance) {
-                    if ((Read-Host 'Type APPLY to apply this reviewed plan; anything else cancels') -ceq 'APPLY') {
-                        Invoke-MenuScript (Join-Path $PSScriptRoot 'Harden-WindowsIoT.ps1') @{
-                            Apply = $true; MaintenanceWindow = $true; ApprovedPlan = $plan
-                        }
+                if ((Read-Host 'Apply this reviewed plan during the approved maintenance window? (y/N)').Trim() -in @('y','yes')) {
+                    Invoke-MenuScript (Join-Path $PSScriptRoot 'scripts/Harden-WindowsIoT.ps1') @{
+                        Apply = $true; MaintenanceWindow = $true; ApprovedPlan = $plan
                     }
                 }
             }
@@ -209,7 +225,7 @@ while ($true) {
             '6' {
                 Write-Host '1. Documentation folder  2. Verification reports  3. Hardening runs'
                 $destination = switch (Read-Host 'Select a folder (Enter cancels)') {
-                    '1' { $PSScriptRoot }
+                    '1' { Join-Path $PSScriptRoot 'docs' }
                     '2' { Join-Path $PSScriptRoot 'Verification' }
                     '3' { Join-Path $env:ProgramData 'WindowsIoT-Hardening' }
                 }
@@ -222,7 +238,7 @@ while ($true) {
                 $ids = @(Read-HardeningSelection)
                 if (-not $ids.Count) { break }
                 $arguments = @{ Preflight = $true; ControlId = $ids }
-                Invoke-MenuScript (Join-Path $PSScriptRoot 'Harden-WindowsIoT.ps1') $arguments
+                Invoke-MenuScript (Join-Path $PSScriptRoot 'scripts/Harden-WindowsIoT.ps1') $arguments
             }
             '8' {
                 $kind = Read-Host 'Report source: 1. Exported plan  2. Hardening run (Enter cancels)'
@@ -231,7 +247,7 @@ while ($true) {
                 elseif ($kind -eq '2') { $arguments.RunDirectory = Read-MenuPath 'Hardening run directory' -Directory }
                 else { break }
                 $arguments.OutputPath = Read-MenuPath 'New HTML report path' -NewFile
-                Invoke-MenuScript (Join-Path $PSScriptRoot 'Export-IoTHardeningReport.ps1') $arguments
+                Invoke-MenuScript (Join-Path $PSScriptRoot 'scripts/Export-IoTHardeningReport.ps1') $arguments
             }
         }
     } catch {

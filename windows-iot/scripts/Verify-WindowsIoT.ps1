@@ -6,8 +6,8 @@ param(
     [ValidateRange(10,300)][int]$CollectionBudgetSeconds = 60,
     [ValidateRange(100,5000)][int]$CheckDelayMilliseconds = 500,
     [ValidateRange(256,102400)][int]$MinimumFreeSpaceMB = 2048,
-    [string]$OutputRoot = (Join-Path $PSScriptRoot 'Verification'),
-    [string]$FindingsPath = (Join-Path $PSScriptRoot 'Findings.csv'),
+    [string]$OutputRoot = $(if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'Start-IoTMenu.ps1')) { Join-Path (Split-Path -Parent $PSScriptRoot) 'Verification' } else { Join-Path $PSScriptRoot 'Verification' }),
+    [string]$FindingsPath = $(if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Findings.csv')) { Join-Path $PSScriptRoot 'Findings.csv' } else { Join-Path (Split-Path -Parent $PSScriptRoot) 'templates/Findings.csv' }),
     [string[]]$ManufacturingPaths = @(),
     [ValidateRange(1,30)][int]$MaximumSignatureAgeDays = 2,
     [ValidateRange(8,14)][int]$MinimumPasswordLength = 14,
@@ -51,7 +51,15 @@ Add-Check 'DefenderSignatures' @('Defender signature age') {
     Get-MpComputerStatus | Select-Object AntivirusSignatureVersion,AntivirusSignatureLastUpdated
 } { param($data) if (-not $data.AntivirusSignatureLastUpdated) { 'Unknown' } elseif ($data.AntivirusSignatureLastUpdated -ge (Get-Date).AddDays(-$MaximumSignatureAgeDays)) { 'Pass' } else { 'Finding' } } 'Reads installed signatures only; does not download updates.'
 Add-Check 'FirewallProfiles' @('Domain profile','Private profile','Public profile') {
-    Get-NetFirewallProfile -PolicyStore ActiveStore | Select-Object Name,Enabled,DefaultInboundAction,DefaultOutboundAction
+    # Preserve enum labels across the ActiveOT worker's CLIXML boundary.
+    Get-NetFirewallProfile -PolicyStore ActiveStore | ForEach-Object {
+        [pscustomobject]@{
+            Name=[string]$_.Name
+            Enabled=$_.Enabled.ToString()
+            DefaultInboundAction=$_.DefaultInboundAction.ToString()
+            DefaultOutboundAction=$_.DefaultOutboundAction.ToString()
+        }
+    }
 } { param($data) if (@($data).Count -ne 3) { 'Unknown' } elseif (@($data | Where-Object { $_.Enabled -ne 'True' -or $_.DefaultInboundAction -ne 'Block' }).Count) { 'Finding' } else { 'Pass' } } 'Existing inbound allow exceptions remain effective; this does not prove network isolation.'
 Add-Check 'BitLocker' @('OS drive encryption') {
     Get-BitLockerVolume -MountPoint $env:SystemDrive | Select-Object MountPoint,VolumeStatus,ProtectionStatus,EncryptionPercentage,EncryptionMethod

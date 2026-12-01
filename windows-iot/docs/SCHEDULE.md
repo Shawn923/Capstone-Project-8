@@ -1,9 +1,9 @@
 # Scheduled verification and change reports
 
-On the target Windows IoT PC, open elevated 64-bit Windows PowerShell and run from this directory:
+On the target Windows IoT PC, open elevated 64-bit Windows PowerShell and run from the `windows-iot` directory:
 
 ```powershell
-.\Install-IoTVerificationTask.ps1 -At '02:00'
+.\scripts\Install-IoTVerificationTask.ps1 -At '02:00'
 ```
 
 This installs a daily ActiveOT task at 2:00 AM local time. Choose another time with `-At '23:30'`, or use `-Hourly` for an hourly schedule starting one hour after installation. ActiveOT collects six focused checks and marks 22 broader checks Deferred; see [scope and performance limits](ACTIVE-OT.md). Manufacturing paths are used only in Maintenance mode. `-WhatIf` previews installation. The installer does not start collection immediately. To retain automatic log deletion, also supply `-CleanupAt '03:00'` using a time approved for maintenance on your machine; otherwise cleanup is deferred.
@@ -26,10 +26,10 @@ Cleanup runs only through a separate `-CleanupOnly` monitor invocation under the
 
 For an already installed deployment, follow the [update instructions](BASELINE-AND-ALERTS.md#update-an-existing-installation), which include every required helper and event source registration. Existing config files default to 30 days; optionally add a numeric `RetentionDays` property to `config.json`. Updating repository files alone does not update installed copies. The installer still refuses to overwrite an existing deployment.
 
-Preview eligible removals without deleting anything (from this script directory):
+Preview eligible removals without deleting anything (from the `windows-iot` directory):
 
 ```powershell
-.\Remove-StaleIoTEvidence.ps1 -StateDirectory "$env:ProgramData\WindowsIoT-Verification\State" -RetentionDays 30 -WhatIf
+.\scripts\Remove-StaleIoTEvidence.ps1 -StateDirectory "$env:ProgramData\WindowsIoT-Verification\State" -RetentionDays 30 -WhatIf
 ```
 
 Prefer the monitor's `-CleanupOnly` entry point, which acquires the lock. Do not invoke the deleting cleanup helper directly while collection is active.

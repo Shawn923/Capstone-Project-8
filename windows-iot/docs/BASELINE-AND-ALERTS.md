@@ -57,7 +57,7 @@ Once its state is no longer Running, copy the updated helpers and register the e
 ```powershell
 $installation = "$env:ProgramData\WindowsIoT-Verification"
 $files = @('Verify-WindowsIoT.ps1','Invoke-BoundedIoTCheck.ps1','Invoke-IoTCheckWorker.ps1','Compare-IoTEvidence.ps1','Watch-WindowsIoT.ps1','Remove-StaleIoTEvidence.ps1','Approve-IoTBaseline.ps1','Get-IoTApprovedBaseline.ps1','Get-IoTAlertPlan.ps1','Send-IoTAlert.ps1')
-foreach ($file in $files) { Copy-Item -LiteralPath $file -Destination $installation -Force }
+foreach ($file in $files) { Copy-Item -LiteralPath (Join-Path .\scripts $file) -Destination $installation -Force }
 if (-not [Diagnostics.EventLog]::SourceExists('WindowsIoT-Verification')) {
     New-EventLog -LogName Application -Source 'WindowsIoT-Verification'
 }

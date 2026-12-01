@@ -4,6 +4,7 @@ param([Parameter(Mandatory)][string]$RunDirectory,[string[]]$ControlId=@(),[swit
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $modulePath=Join-Path $PSScriptRoot 'Hardening.Core.psm1'
+if (-not (Test-Path -LiteralPath $modulePath)) { $modulePath=Join-Path (Split-Path -Parent $PSScriptRoot) 'modules/Hardening.Core.psm1' }
 Import-Module $modulePath -Force -DisableNameChecking
 $journal=Read-IoTHardeningJournal $RunDirectory (Get-FileHash -LiteralPath $modulePath -Algorithm SHA256).Hash
 foreach ($id in $ControlId) { if ($id -notin $journal.Entries.Id) { throw "Control $id is not part of this run." } }

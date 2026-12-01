@@ -7,7 +7,7 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-Import-Module (Join-Path $PSScriptRoot 'Hardening.Core.psm1') -Force -DisableNameChecking
+Import-Module (Join-Path (Split-Path -Parent $PSScriptRoot) 'modules/Hardening.Core.psm1') -Force -DisableNameChecking
 if ($PSCmdlet.ParameterSetName -eq 'Plan') {
     $plan = Get-Content -LiteralPath $PlanPath -Raw | ConvertFrom-Json
     Export-IoTHardeningHtml -Plan $plan -OutputPath $OutputPath

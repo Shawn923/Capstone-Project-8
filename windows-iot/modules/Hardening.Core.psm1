@@ -74,6 +74,55 @@ function Get-IoTHardeningControls {
     $catalog.ToArray()
 }
 
+function Read-IoTNativeAccountPolicy {
+    # Local SAM query only. No account policy is modified by this API.
+    if (-not ('IoTHardening.AccountPolicyReader' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+namespace IoTHardening {
+    public static class AccountPolicyReader {
+        [DllImport("netapi32.dll", CharSet=CharSet.Unicode)]
+        private static extern uint NetUserModalsGet(string server, uint level, out IntPtr buffer);
+        [DllImport("netapi32.dll")]
+        private static extern uint NetApiBufferFree(IntPtr buffer);
+        public static uint[] Read(uint level) {
+            if (level != 0 && level != 3) throw new ArgumentOutOfRangeException("level");
+            IntPtr buffer = IntPtr.Zero;
+            try {
+                uint status = NetUserModalsGet(null, level, out buffer);
+                if (status != 0) throw new Win32Exception((int)status);
+                if (buffer == IntPtr.Zero) throw new InvalidOperationException("Empty account policy buffer.");
+                uint[] values = new uint[level == 0 ? 5 : 3];
+                for (int i = 0; i < values.Length; i++)
+                    values[i] = unchecked((uint)Marshal.ReadInt32(buffer, i * 4));
+                return values;
+            } finally { if (buffer != IntPtr.Zero) NetApiBufferFree(buffer); }
+        }
+    }
+}
+'@
+    }
+    $password=[IoTHardening.AccountPolicyReader]::Read(0)
+    $lockout=[IoTHardening.AccountPolicyReader]::Read(3)
+    ConvertFrom-IoTNativeAccountPolicy -MinimumLength $password[0] -Threshold $lockout[2] -DurationSeconds $lockout[0] -WindowSeconds $lockout[1]
+}
+
+function ConvertFrom-IoTNativeAccountPolicy {
+    param([uint32]$MinimumLength,[uint32]$Threshold,[uint32]$DurationSeconds,[uint32]$WindowSeconds)
+    # net accounts restores whole minutes. Refuse lossy snapshots.
+    if (($DurationSeconds -ne [uint32]::MaxValue -and ($DurationSeconds -eq 0 -or $DurationSeconds % 60 -ne 0)) -or $WindowSeconds % 60 -ne 0) {
+        throw 'Native account-policy times cannot be restored exactly with net accounts; no values were rounded or assumed.'
+    }
+    [pscustomobject]@{
+        MinimumPasswordLength=[int]$MinimumLength
+        LockoutBadCount=[int]$Threshold
+        LockoutDuration=$(if ($DurationSeconds -eq [uint32]::MaxValue) { -1 } else { [int]($DurationSeconds/60) })
+        ResetLockoutCount=[int]($WindowSeconds/60)
+    }
+}
+
 function Read-IoTControl {
     param($Control)
     switch ($Control.Kind) {
@@ -114,6 +163,10 @@ function Read-IoTControl {
                     $state[$name] = [int]$match.Groups[1].Value
                 }
                 return [pscustomobject]$state
+            } catch {
+                $exportError=$_.Exception.Message
+                try { return Read-IoTNativeAccountPolicy }
+                catch { throw "Account policy could not be read for safe recovery. Export: $exportError Native API: $($_.Exception.Message)" }
             } finally { if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file } }
         }
         default { throw "Unsupported control kind $($Control.Kind)" }
@@ -163,7 +216,22 @@ function Set-IoTControlState {
     switch ($Control.Kind) {
         Registry {
             if ($State.Present) {
-                New-Item -Path $Control.Target.Path -Force | Out-Null
+                # Never recreate an existing registry key: -Force can replace
+                # the key and disturb values/subkeys that this control does not own.
+                if (-not (Test-Path -LiteralPath $Control.Target.Path)) {
+                    $missing=New-Object 'Collections.Generic.List[string]'
+                    $keyPath=$Control.Target.Path
+                    while (-not (Test-Path -LiteralPath $keyPath)) {
+                        $missing.Add($keyPath)
+                        $parent=Split-Path -Parent $keyPath
+                        if (-not $parent -or $parent -eq $keyPath) { throw 'Registry path has no accessible existing root.' }
+                        $keyPath=$parent
+                    }
+                    for ($index=$missing.Count-1; $index -ge 0; $index--) {
+                        # If another writer creates this key, fail rather than replace it.
+                        New-Item -Path $missing[$index] -ErrorAction Stop | Out-Null
+                    }
+                }
                 New-ItemProperty -LiteralPath $Control.Target.Path -Name $Control.Target.Name -Value $State.Value -PropertyType $State.Kind -Force | Out-Null
             } elseif ((Get-Item -LiteralPath $Control.Target.Path).GetValueNames() -contains $Control.Target.Name) {
                 Remove-ItemProperty -LiteralPath $Control.Target.Path -Name $Control.Target.Name
@@ -348,7 +416,7 @@ function New-IoTProtectedDirectory {
     if ($fullPath.StartsWith('\\')) { throw 'Use local maintenance evidence storage.' }
     $existing = $fullPath
     while (-not (Test-Path -LiteralPath $existing)) { $existing=Split-Path -Parent $existing }
-    for ($ancestor=Get-Item -LiteralPath $existing; $null -ne $ancestor; $ancestor=$ancestor.Parent) {
+    for ($ancestor=Get-Item -LiteralPath $existing -Force; $null -ne $ancestor; $ancestor=$ancestor.Parent) {
         if ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Evidence directories must not use links.' }
     }
     New-Item -ItemType Directory -Path $fullPath | Out-Null
@@ -464,12 +532,12 @@ function Get-IoTHardeningPlan {
 
 function Read-IoTHardeningJournal {
     param([string]$Directory,[string]$CatalogHash)
-    $item=Get-Item -LiteralPath $Directory
+    $item=Get-Item -LiteralPath $Directory -Force
     if (-not $item.PSIsContainer -or $item.FullName.StartsWith('\\')) { throw 'Use a local maintenance run directory.' }
     for ($ancestor=$item;$null -ne $ancestor;$ancestor=$ancestor.Parent) {
         if ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Recovery journal paths must not use links.' }
     }
-    $journalFile=Get-Item -LiteralPath (Join-Path $Directory 'journal.xml')
+    $journalFile=Get-Item -LiteralPath (Join-Path $Directory 'journal.xml') -Force
     if ($journalFile.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Journal must not be a link.' }
     $journal = Import-Clixml -LiteralPath $journalFile.FullName
     if ($journal.SchemaVersion -ne 2 -or $journal.Computer -ne $env:COMPUTERNAME -or $journal.CatalogHash -ne $CatalogHash) { throw 'Journal version, computer or control implementation does not match. Use the matching deployment version for recovery.' }

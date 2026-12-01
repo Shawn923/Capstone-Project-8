@@ -25,6 +25,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $modulePath=Join-Path $PSScriptRoot 'Hardening.Core.psm1'
+if (-not (Test-Path -LiteralPath $modulePath)) { $modulePath=Join-Path (Split-Path -Parent $PSScriptRoot) 'modules/Hardening.Core.psm1' }
 Import-Module $modulePath -Force -DisableNameChecking
 $catalogHash=(Get-FileHash -LiteralPath $modulePath -Algorithm SHA256).Hash
 $approved=$null
@@ -88,7 +89,10 @@ try {
     $runId=[guid]::NewGuid().ToString('N')
     $runDirectory=New-IoTProtectedDirectory (Join-Path $OutputRoot ((Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + $runId))
     $plan | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath (Join-Path $runDirectory 'approved-plan.json') -Encoding UTF8
-    $profile | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath (Join-Path $runDirectory 'dependency-profile.json') -Encoding UTF8
+    # Windows PowerShell emits no JSON for a null pipeline input. Persist the
+    # absence explicitly so hashing and post-reboot validation use a real file.
+    $profileJson=if ($null -eq $profile) { 'null' } else { ConvertTo-Json -InputObject $profile -Depth 30 }
+    Set-Content -LiteralPath (Join-Path $runDirectory 'dependency-profile.json') -Value $profileJson -Encoding UTF8
     Copy-Item -LiteralPath $modulePath -Destination (Join-Path $runDirectory 'Hardening.Core.psm1')
     foreach ($script in @('Restore-IoTHardening.ps1','Test-IoTHardening.ps1')) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $script) -Destination $runDirectory }
     $journal=[pscustomobject]@{
