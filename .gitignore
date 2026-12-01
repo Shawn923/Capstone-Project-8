@@ -1,1 +1,4 @@
 windows-iot/Verification/
+windows-iot/config/**/*.json
+windows-iot/config/live-results/
+/scheduled-check-live-test.log

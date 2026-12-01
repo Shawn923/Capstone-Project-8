@@ -63,9 +63,10 @@ try {
     }
     if ($report.UnknownChecks.Count) {
         $failureAlertAttempted = $true
-        & (Join-Path $PSScriptRoot 'Send-IoTAlert.ps1') -StateDirectory $stateDirectory -EventId 4103 -Message 'Verification completed with unavailable checks. See Summary.csv for errors.' -Checks $report.UnknownChecks
+        & (Join-Path $PSScriptRoot 'Send-IoTAlert.ps1') -StateDirectory $stateDirectory -EventId 4103 -Message 'Verification completed with inconclusive checks. Inspect Summary.csv for evidence limits and collection errors.' -Checks $report.UnknownChecks
+        $collectionErrors = @(Import-Csv -LiteralPath (Join-Path $run 'Summary.csv') | Where-Object { $_.Error })
+        if ($collectionErrors.Count) { throw "Collection or evaluation failed for: $($collectionErrors.Check -join ', '). Evidence and changes saved." }
     }
-    if ($report.UnknownChecks.Count) { throw 'Some checks are Unknown. Evidence and changes saved; these checks could not verify configuration.' }
     if ($deliveryFailed) { throw 'One or more event log alerts could not be delivered. See Failures.log and Alerts.log.' }
 } catch {
     "$(Get-Date -Format o) $($_.Exception.Message)" | Add-Content -LiteralPath (Join-Path $stateDirectory 'Failures.log') -Encoding UTF8

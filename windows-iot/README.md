@@ -6,7 +6,7 @@ From this directory, launch the menu in Windows PowerShell 5.1:
 .\Start-IoTMenu.ps1
 ```
 
-The menu offers security checks, maintenance, and reports/help. Quick checks collect six focused checks; full checks collect all 28 during maintenance. Hardening applies only a reviewed plan during an approved maintenance window.
+The menu offers security checks, maintenance, reports/help, and scheduled Quick checks. Quick checks collect six focused checks; full checks collect all 28 during maintenance. Hardening applies only a reviewed plan during an approved maintenance window.
 
 ## Project layout
 

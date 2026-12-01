@@ -460,3 +460,23 @@ Test-Case 'Disconnected patch check keeps installed evidence and searches offlin
     Assert ($records[1].OfflineCatalogError -like '*Local catalog unavailable*') 'Expected offline lookup failure'
     Assert ((& $hotfix.Evaluate $records) -eq 'Unknown') 'Unavailable catalog produced a patch verdict'
 }
+Test-Case 'Registry summary distinguishes informational policies, weaknesses, and missing evidence' {
+    param($module)
+    . (Join-Path $root 'scripts/Verify-WindowsIoT.ps1') -ListChecks -OutputRoot $root -FindingsPath (Join-Path $root 'templates/Findings.csv') | Out-Null
+    $check = $checks | Where-Object Name -eq RegistryPolicies
+    function Read-RegistryValue { return $null }
+    function Get-Item {
+        $item = [pscustomobject]@{ Name='Test Winlogon' }
+        $item | Add-Member ScriptMethod GetValueNames { @() }
+        $item
+    }
+    $collected = @(& $check.Command)
+    $usb = $collected | Where-Object Policy -eq 'USB storage'
+    Assert ($usb.Status -eq 'Informational') 'USB storage without a site policy was graded'
+    Assert ((& $check.Evaluate $collected) -eq 'Unknown') 'Missing registry values passed'
+    foreach ($status in @('Pass','Unknown','Vulnerable')) {
+        $rows = @($usb, [pscustomobject]@{ Status=$status })
+        Assert ((& $check.Evaluate $rows) -eq $status) "Wrong registry summary for $status"
+    }
+    Assert ((& $check.Evaluate @($usb)) -eq 'Unknown') 'Inventory alone passed'
+}

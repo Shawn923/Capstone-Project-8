@@ -91,7 +91,8 @@ Add-Check 'RegistryPolicies' @('User Account Control','WDigest plaintext credent
     )
     foreach ($specification in $specifications) {
         $actual = Read-RegistryValue $specification[1] $specification[2]
-        $status = if ($null -eq $actual -or $null -eq $specification[3]) { 'Unknown' }
+        $status = if ($null -eq $specification[3]) { 'Informational' }
+        elseif ($null -eq $actual) { 'Unknown' }
         elseif ("$actual" -eq "$($specification[3])") { 'Pass' }
         elseif (($specification[2] -eq 'EnableLUA' -and "$actual" -eq '0') -or
                 ($specification[2] -eq 'UseLogonCredential' -and "$actual" -eq '1') -or
@@ -102,7 +103,13 @@ Add-Check 'RegistryPolicies' @('User Account Control','WDigest plaintext credent
     $winlogon = Get-Item 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
     $passwordPresent = $winlogon.GetValueNames() -contains 'DefaultPassword'
     [pscustomobject]@{ Policy='DefaultPassword present (value not read)'; Path=$winlogon.Name; Name='DefaultPassword'; Value=$passwordPresent; Expected=$false; Status=$(if ($passwordPresent) { 'Vulnerable' } else { 'Pass' }) }
-} { param($data) if (@($data | Where-Object Status -eq 'Vulnerable').Count) { 'Vulnerable' } elseif ($data -and -not @($data | Where-Object Status -ne 'Pass').Count) { 'Pass' } else { 'Unknown' } } 'See RegistryPolicies.txt for each policy value and status. USB storage requires a site policy. Unset policies require effective-policy review; registry values do not prove runtime enforcement. No stored passwords or LSA secrets are read.'
+} {
+    param($data)
+    $assessed = @($data | Where-Object Status -ne 'Informational')
+    if (@($assessed | Where-Object Status -eq 'Vulnerable').Count) { 'Vulnerable' }
+    elseif ($assessed.Count -and -not @($assessed | Where-Object Status -ne 'Pass').Count) { 'Pass' }
+    else { 'Unknown' }
+} 'See RegistryPolicies.txt for each policy value and status. USB storage requires a site policy. Unset policies require effective-policy review; registry values do not prove runtime enforcement. No stored passwords or LSA secrets are read.'
 
 Add-Check 'SmbServer' @('SMBv1 server protocol','SMB signing requirement') {
     Get-SmbServerConfiguration | Select-Object EnableSMB1Protocol,EnableSMB2Protocol,RequireSecuritySignature

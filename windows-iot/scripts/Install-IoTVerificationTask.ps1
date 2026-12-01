@@ -16,6 +16,13 @@ if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) { throw
 if ($CleanupAt -and (Get-ScheduledTask -TaskName "$taskName-Cleanup" -ErrorAction SilentlyContinue)) { throw 'Cleanup task already exists.' }
 if (Test-Path -LiteralPath $installDirectory) { throw "Install directory already exists: $installDirectory. Preserve evidence and choose a clean deployment before reinstalling." }
 if (-not [Environment]::Is64BitProcess) { throw 'Use 64-bit Windows PowerShell.' }
+# A SYSTEM task starts a new PowerShell process and cannot inherit the installer's process policy.
+$machinePolicy = Get-ExecutionPolicy -Scope MachinePolicy
+$localPolicy = Get-ExecutionPolicy -Scope LocalMachine
+if ($machinePolicy -eq 'Restricted' -or ($machinePolicy -eq 'Undefined' -and $localPolicy -eq 'Restricted')) {
+    throw 'Scheduled PowerShell scripts are restricted by device policy. Resolve the device policy before installation.'
+}
+$taskPolicy = if ($machinePolicy -eq 'Undefined' -and $localPolicy -eq 'Undefined') { '-ExecutionPolicy RemoteSigned ' } else { '' }
 if (-not $PSCmdlet.ShouldProcess($env:COMPUTERNAME, "Install $taskName as SYSTEM; daily at $At (Hourly=$Hourly)")) { return }
 New-Item -ItemType Directory -Path $installDirectory | Out-Null
 $acl = New-Object Security.AccessControl.DirectorySecurity
@@ -39,7 +46,7 @@ if (-not [Diagnostics.EventLog]::SourceExists('WindowsIoT-Verification')) {
 }
 @{ StateDirectory=$stateDirectory; ManufacturingPaths=@($ManufacturingPaths); RetentionDays=$RetentionDays; Profile='ActiveOT' } | ConvertTo-Json |
     Set-Content -LiteralPath $configPath -Encoding UTF8
-$arguments = '-NoProfile -NonInteractive -File "{0}" -ConfigPath "{1}"' -f (Join-Path $installDirectory 'Watch-WindowsIoT.ps1'),$configPath
+$arguments = $taskPolicy + ('-NoProfile -NonInteractive -File "{0}" -ConfigPath "{1}"' -f (Join-Path $installDirectory 'Watch-WindowsIoT.ps1'),$configPath)
 $action = New-ScheduledTaskAction -Execute "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument $arguments -WorkingDirectory $installDirectory
 $trigger = if ($Hourly) {
     New-ScheduledTaskTrigger -Once -At (Get-Date).AddHours(1) -RepetitionInterval (New-TimeSpan -Hours 1)
