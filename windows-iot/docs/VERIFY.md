@@ -20,6 +20,8 @@ Replace the example directories with real paths. Preview the inventory of checks
 .\scripts\Verify-WindowsIoT.ps1 -ListChecks
 ```
 
+Copy the complete `windows-iot` folder to a local fixed drive before running the menu on a disconnected device. Both profiles work without internet access. The full scan uses the local Windows Update cache. If the cache is missing or unavailable, Hotfixes reports Unknown and retains the installed patch inventory.
+
 ActiveOT reads Defender, firewall profile, SMB, and registry configuration. The Maintenance profile additionally uses commands such as `Get-BitLockerVolume`, `Confirm-SecureBootUEFI`, `secedit /export`, `auditpol /get`, `Get-NetTCPConnection`, and `Get-AppLockerPolicy`. Neither profile changes security configuration, scans remote hosts, queries online update services, installs software, or reboots. Evidence access is limited to Administrators/SYSTEM and, for a non-elevated ActiveOT run, the collecting user. Windows utilities may also write normal diagnostic logs.
 
 Each timestamped run contains:
@@ -31,7 +33,7 @@ Each timestamped run contains:
 - `FindingCoverage.csv`: every row of the supplied `Findings.csv`, linked to evidence checks or marked for manual verification. Override the source with `-FindingsPath`; this report is omitted if that file is absent.
 - `run.json` and `SHA256.csv`: collection metadata and file hashes. Hashes detect later changes only when the manifest itself is protected; they are not a digital signature.
 
-`Pass` means only the specified local predicate passed. `Finding` means a checked setting differs from the script's baseline. `Review` requires interpretation or external evidence. `Unknown` means collection or evaluation failed, including unsupported commands, insufficient privileges, timeouts and exhausted collection budgets. `Deferred` means intentionally not collected in ActiveOT, never a pass. Individual registry policy statuses are in `RegistryPolicies.txt`; the group remains `Review`. An interrupted or failed grouped check can have incomplete evidence. ActiveOT also saves worker request/result XML in a Workers subdirectory, which is not included in the top-level hash manifest.
+`Pass` means only the specified local predicate passed. `Vulnerable` indicates an observed weakness in the stated local control. `Unknown` means the evidence is inconclusive or collection failed. Inventory-only checks require additional evidence to determine exposure. `Deferred` means intentionally not collected in ActiveOT, never a pass. Individual registry policy statuses are in `RegistryPolicies.txt`; the group passes when every policy passes. An interrupted or failed grouped check can have incomplete evidence. ActiveOT also saves worker request/result XML in a Workers subdirectory, which is not included in the top-level hash manifest.
 
 The default signature freshness limit is two days (`-MaximumSignatureAgeDays`). Password checks require at least 14 characters (`-MinimumPasswordLength`) and a lockout threshold from 1 through 10. These are verification criteria, not proof of effective domain policy or existing password strength. Optional hardening policies may still appear as findings if they have intentionally not been applied.
 

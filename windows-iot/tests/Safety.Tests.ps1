@@ -46,7 +46,7 @@ Test-Case 'Firewall verification survives worker serialization and detects actua
         $script:firewallAction=switch ($mode) { allow {[IoTTestFirewallAction]::Allow} unset {[IoTTestFirewallAction]::NotConfigured} default {[IoTTestFirewallAction]::Block} }
         $collected=@(& $collect)
         $worker=[Management.Automation.PSSerializer]::Deserialize([Management.Automation.PSSerializer]::Serialize([pscustomobject]@{Data=$collected},12))
-        $expected=if ($mode -eq 'good') {'Pass'} else {'Finding'}
+        $expected=if ($mode -eq 'good') {'Pass'} elseif ($mode -eq 'unset') {'Unknown'} else {'Vulnerable'}
         Assert ((& $evaluate $worker.Data) -eq $expected) "Wrong serialized firewall result: $mode"
     }
     Assert ((& $evaluate @()) -eq 'Unknown') 'Empty firewall data accepted'
@@ -437,4 +437,26 @@ Test-Case 'Evidence comparison detects changes and excludes deferred checks' {
             if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
         }
     }
+}
+Test-Case 'Disconnected patch check keeps installed evidence and searches offline only' {
+    param($module)
+    . (Join-Path $root 'scripts/Verify-WindowsIoT.ps1') -ListChecks -OutputRoot $root -FindingsPath (Join-Path $root 'templates/Findings.csv') | Out-Null
+    $hotfix = $checks | Where-Object Name -eq Hotfixes
+    function Get-HotFix { [pscustomobject]@{ HotFixID='KB-test'; Description='Fixture'; InstalledOn=(Get-Date) } }
+    $searcherFixture = [pscustomobject]@{ Online=$true }
+    $searcherFixture | Add-Member ScriptMethod Search {
+        param($criteria)
+        if ($this.Online) { throw 'Unexpected online search' }
+        throw 'Local catalog unavailable'
+    }
+    function New-Object {
+        param($ComObject)
+        $sessionFixture = [pscustomobject]@{ Searcher=$searcherFixture }
+        $sessionFixture | Add-Member ScriptMethod CreateUpdateSearcher { $this.Searcher }
+        $sessionFixture
+    }
+    $records = @(& $hotfix.Command)
+    Assert ($records[0].HotFixID -eq 'KB-test') 'Lost installed patch inventory'
+    Assert ($records[1].OfflineCatalogError -like '*Local catalog unavailable*') 'Expected offline lookup failure'
+    Assert ((& $hotfix.Evaluate $records) -eq 'Unknown') 'Unavailable catalog produced a patch verdict'
 }

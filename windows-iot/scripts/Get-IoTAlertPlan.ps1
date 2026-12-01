@@ -7,7 +7,7 @@ Set-StrictMode -Version Latest
 $importantChecks = @('DefenderProtection','FirewallProfiles','BitLocker','TPM','SecureBoot','RegistryPolicies','SmbServer','SmbClient','Shares','GuestAccount','LocalGroups','AccountPolicy','Services','ListeningPorts','InboundFirewallRules','AppLocker','CodeIntegrity','EventLogs','AuditPolicy','ManufacturingACLs','UnifiedWriteFilter')
 $important = @($PreviousReport.Changes | Where-Object {
     ($_.Change -ne 'Baseline' -and $_.Check -in $importantChecks) -or
-    ($null -ne $_.After -and $_.After.Status -eq 'Finding' -and ($null -eq $_.Before -or $_.Before.Status -ne 'Finding'))
+    ($null -ne $_.After -and $_.After.Status -in @('Finding','Vulnerable') -and ($null -eq $_.Before -or $_.Before.Status -notin @('Finding','Vulnerable')))
 } | Select-Object -ExpandProperty Check)
 if ($important.Count) {
     [pscustomobject]@{ EventId=4101; Message='Security-relevant configuration changed or a new finding was detected. Review local evidence; changes can be authorized.'; Checks=$important }
