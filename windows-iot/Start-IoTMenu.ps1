@@ -112,6 +112,7 @@ Windows IoT Security Toolkit
 1. Check security
 2. Maintenance
 3. Reports and help
+4. Schedule security checks
 0. Exit
 '@
         switch (Read-Host 'Choose an option') {
@@ -147,7 +148,8 @@ Maintenance - use during approved downtime or testing
                     default { Write-Host 'Choose a listed option.' }
                 }
             }
-            default { Write-Host 'Choose an option from 0 through 3.' }
+            '4' { return '9' }
+            default { Write-Host 'Choose an option from 0 through 4.' }
         }
     }
 }
@@ -239,6 +241,21 @@ while ($true) {
                 if (-not $ids.Count) { break }
                 $arguments = @{ Preflight = $true; ControlId = $ids }
                 Invoke-MenuScript (Join-Path $PSScriptRoot 'scripts/Harden-WindowsIoT.ps1') $arguments
+            }
+            '9' {
+                Write-Host 'Schedule the six Quick checks. Setup requires 64-bit Windows PowerShell running as Administrator.'
+                Write-Host "1. Install daily schedule`n2. Install hourly schedule`n0. Back"
+                $frequency = (Read-Host 'Choose a schedule (Enter goes back)').Trim()
+                if ($frequency -in @('0','')) { break }
+                $arguments = @{}
+                if ($frequency -eq '1') {
+                    $time = (Read-Host 'Daily local time in HH:mm (Enter for 02:00, 0 to cancel)').Trim()
+                    if ($time -eq '0') { break }
+                    if ($time) { $arguments.At = $time }
+                } elseif ($frequency -eq '2') { $arguments.Hourly = $true }
+                else { Write-Host 'Choose daily, hourly, or back.'; break }
+                Invoke-MenuScript (Join-Path $PSScriptRoot 'scripts/Install-IoTVerificationTask.ps1') $arguments
+                Get-ScheduledTaskInfo -TaskName 'WindowsIoT-Verification' | Select-Object NextRunTime | Format-List | Out-Host
             }
             '8' {
                 $kind = Read-Host 'Report source: 1. Exported plan  2. Hardening run (Enter cancels)'

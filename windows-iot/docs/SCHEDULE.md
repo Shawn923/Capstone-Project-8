@@ -1,6 +1,8 @@
 # Scheduled verification and change reports
 
-On the target Windows IoT PC, open elevated 64-bit Windows PowerShell and run from the `windows-iot` directory:
+On the target Windows IoT PC, open 64-bit Windows PowerShell as Administrator. From the `windows-iot` directory, run `.\Start-IoTMenu.ps1`, choose **4. Schedule security checks**, then choose daily or hourly. For a daily schedule, enter a local time or press Enter for 02:00. The menu displays the next scheduled run after installation.
+
+To install directly from PowerShell:
 
 ```powershell
 .\scripts\Install-IoTVerificationTask.ps1 -At '02:00'
